@@ -2,25 +2,27 @@ interface Props {
   categories: { key: string; label: string }[];
   active: string;
   onSelect: (key: string) => void;
+  /** 移动端抽屉里选中后收起 */
+  onNavigate?: () => void;
 }
 
-export default function CategoryNav({ categories, active, onSelect }: Props) {
+export default function CategoryNav({ categories, active, onSelect, onNavigate }: Props) {
   return (
-    <nav className="flex gap-1.5 flex-wrap mb-5">
-      {categories.map((cat) => (
-        <button
-          key={cat.key}
-          className={`px-4 py-2 rounded-full text-[13px] font-medium border transition-all duration-150 inline-flex items-center justify-center gap-1.5 ${
-            active === cat.key
-              ? 'bg-gradient-to-r from-indigo-500 to-purple-500 text-white border-transparent shadow-sm'
-              : 'bg-white text-gray-400 border-gray-200 hover:border-indigo-500 hover:text-indigo-500 hover:-translate-y-0.5'
-          }`}
-          onClick={() => onSelect(cat.key)}
-        >
-          {active === cat.key && <span className="w-1.5 h-1.5 bg-white/60 rounded-full shrink-0" aria-hidden="true" />}
-          {cat.label}
-        </button>
-      ))}
+    <nav className="flex flex-col gap-0.5" aria-label="新闻分类">
+      {categories.map((cat) => {
+        const isActive = active === cat.key;
+        return (
+          <button
+            key={cat.key}
+            aria-current={isActive ? 'page' : undefined}
+            className={`nav-row ${isActive ? 'bg-elevated font-medium text-fg' : ''}`}
+            onClick={() => { onSelect(cat.key); onNavigate?.(); }}
+          >
+            <span className={`h-1 w-1 shrink-0 rounded-full ${isActive ? 'bg-accent' : 'bg-transparent'}`} aria-hidden="true" />
+            <span className="truncate">{cat.label}</span>
+          </button>
+        );
+      })}
     </nav>
   );
 }

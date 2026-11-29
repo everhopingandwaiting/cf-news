@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import type { NewsItem } from '../types';
 import { addFavorite, addReadLater, removeFavorite } from '../api/client';
-import { stripHtml, formatTime, CAT_NAMES, CAT_COLORS } from '../utils/newsFormat';
+import { stripHtml, formatTime, CAT_NAMES } from '../utils/newsFormat';
 import Comments from './Comments';
+import { Icon } from './trending/icons';
 
 interface Props {
   item: NewsItem;
@@ -24,6 +25,7 @@ export default function NewsCard({ item, token, onAuthRequired, onSelect }: Prop
   const fetchDate = formatTime(item.created_at || '');
   // 图片来源判断：Pixabay 自动配图 vs RSS 源自带原图（image_url 可选，无图时安全返回 false）
   const isStockImage = (item.image_url ?? '').includes('r2%3A%2F%2Fstock') || (item.image_url ?? '').includes('r2://stock');
+  const description = item.ai_summary || item.description;
 
   async function toggleFav(e: React.MouseEvent) {
     e.stopPropagation();
@@ -43,71 +45,62 @@ export default function NewsCard({ item, token, onAuthRequired, onSelect }: Prop
     } catch {}
   }
 
+  const action = 'inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-elevated hover:text-fg';
+
   return (
-    <div id={`news-${item.id}`} className="bg-white rounded-lg p-4 border border-gray-200 shadow-sm hover:border-indigo-400 hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 cursor-pointer relative flex flex-col" onClick={() => onSelect(item)}>
-      {/* 有图：顶部 16:9 缩略图；无图：不占位，文字内容自然填满（Grid stretch 保证同行等高） */}
-      {item.image_url && !imgError && (
-        <div className="relative w-full aspect-[16/9] rounded-lg overflow-hidden mb-3 shrink-0 bg-gray-50">
-          <img
-            src={item.image_url}
-            alt=""
-            loading="lazy"
-            onClick={e => e.stopPropagation()}
-            onError={() => setImgError(true)}
-            className="w-full h-full object-cover"
-          />
-          <span className={`absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold backdrop-blur-sm ${isStockImage ? 'bg-indigo-500/70 text-white' : 'bg-black/45 text-white/80'}`}>
-            {isStockImage ? '配图' : '原图'}
-          </span>
+    <article
+      id={`news-${item.id}`}
+      className="-mx-2 flex cursor-pointer gap-4 rounded-lg px-2 py-3.5 transition-colors duration-150 hover:bg-elevated/60"
+      onClick={() => onSelect(item)}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4 text-muted">
+          <span className="max-w-[180px] truncate text-fg/70">{item.source_name || '未知来源'}</span>
+          {pubDate && <><span className="text-muted/40">·</span><span>{pubDate}</span></>}
+          <span className="text-muted/40">·</span>
+          <span className="uppercase tracking-wider">{CAT_NAMES[cat] || cat}</span>
+          {item.ai_take && <span className="rounded border border-accent/30 px-1 text-[9px] font-semibold tracking-wider text-accent">AI</span>}
         </div>
-      )}
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <div className="min-w-0 flex items-center gap-2 text-[12px] text-gray-400">
-          <span className="truncate">{item.source_name || '未知来源'}</span>
-          {pubDate && <span className="shrink-0">{pubDate}</span>}
-        </div>
-        <span className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold tracking-wide uppercase ${CAT_COLORS[cat] || 'bg-gray-100 text-gray-500'}`}>{CAT_NAMES[cat] || cat}</span>
-      </div>
-      <h3 className={`font-semibold mb-2.5 leading-snug text-gray-900 line-clamp-2 ${item.image_url && !imgError ? 'text-base' : 'text-lg'}`}>
-        {item.title}
-        {item.ai_take && <span className="inline-block ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-600 align-middle">AI</span>}
-      </h3>
-      {item.ai_summary && (
-        <div className="bg-gradient-to-br from-indigo-50 via-white to-purple-50 px-3.5 py-2.5 rounded-lg mb-3 border-l-[3px] border-indigo-500">
-          <div className="flex items-center gap-1 mb-1">
-            <svg className="w-3.5 h-3.5 text-indigo-500 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" />
-            </svg>
-            <span className="text-[10px] font-bold text-indigo-500 tracking-wide">AI 摘要</span>
-          </div>
-          <p className="text-[13px] text-gray-600 leading-relaxed line-clamp-3">{stripHtml(item.ai_summary)}</p>
-        </div>
-      )}
-      {!item.ai_summary && item.description && <p className={`text-gray-500 text-[13px] leading-relaxed mb-3.5 line-clamp-3 ${item.image_url && !imgError ? '' : 'flex-1'}`}>{stripHtml(item.description.substring(0, 200))}</p>}
-      <div className="flex items-center justify-between text-gray-400 text-[12px] mt-auto pt-2">
-        <span className="opacity-70">抓取 {fetchDate || '-'}</span>
-        <span className="flex gap-2">
-          <button className={`flex items-center gap-1 text-[12px] px-1.5 py-1 rounded-md hover:bg-gray-100 hover:text-gray-600 transition ${favorited ? 'text-amber-500' : ''}`} onClick={toggleFav}>
-            <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill={favorited ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z" />
-            </svg>
-            收藏 {favCount}
+
+        <h3 className="mt-1 line-clamp-2 text-[15px] font-medium leading-snug text-fg">{item.title}</h3>
+
+        {description && (
+          <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-muted">
+            {item.ai_summary && <Icon name="sparkle" className="mr-1 -mt-0.5 inline h-3 w-3 text-accent" />}
+            {stripHtml(description.substring(0, 200))}
+          </p>
+        )}
+
+        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-muted">
+          <button className={`${action} ${favorited ? 'text-amber-500 hover:text-amber-500' : ''}`} onClick={toggleFav}>
+            <Icon name="heart" className="h-3.5 w-3.5" filled={favorited} />
+            {favCount > 0 ? favCount : '收藏'}
           </button>
-          <button className={`flex items-center gap-1 text-[12px] px-1.5 py-1 rounded-md hover:bg-gray-100 hover:text-gray-600 transition ${savedLater ? 'text-indigo-500' : ''}`} onClick={saveLater}>
-            <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill={savedLater ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M17.593 3.322c-1.1.128-1.907 1.077-1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z" />
-            </svg>
+          <button className={`${action} ${savedLater ? 'text-accent hover:text-accent' : ''}`} onClick={saveLater}>
+            <Icon name="bookmark" className="h-3.5 w-3.5" filled={savedLater} />
             {savedLater ? '已稍后读' : '稍后读'}
           </button>
-          <button className="flex items-center gap-1 text-[12px] px-1.5 py-1 rounded-md hover:bg-gray-100 hover:text-gray-600 transition" onClick={e => { e.stopPropagation(); setShowComments(!showComments); }}>
-            <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2.25 12.76c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.076-4.076a1.526 1.526 0 011.037-.443 48.282 48.282 0 005.68-.494c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" />
-            </svg>
-            评论 {item.comments_count || 0}
+          <button className={action} onClick={e => { e.stopPropagation(); setShowComments(!showComments); }} aria-expanded={showComments}>
+            <Icon name="comment" className="h-3.5 w-3.5" />
+            {item.comments_count ? item.comments_count : '评论'}
           </button>
-        </span>
+          {fetchDate && <span className="ml-auto hidden pl-2 text-[11px] text-muted/50 sm:inline">抓取 {fetchDate}</span>}
+        </div>
+
+        {showComments && <div className="mt-2 rounded-lg border border-line bg-surface p-3" onClick={e => e.stopPropagation()}><Comments newsId={item.id} token={token} /></div>}
       </div>
-      {showComments && <div onClick={e => e.stopPropagation()}><Comments newsId={item.id} token={token} /></div>}
-    </div>
+
+      {item.image_url && !imgError && (
+        <img
+          src={item.image_url}
+          alt=""
+          loading="lazy"
+          title={isStockImage ? '自动配图' : '原文配图'}
+          onClick={e => e.stopPropagation()}
+          onError={() => setImgError(true)}
+          className="h-[46px] w-16 shrink-0 rounded-md bg-elevated object-cover ring-1 ring-line"
+        />
+      )}
+    </article>
   );
 }

@@ -30,18 +30,27 @@ export function sanitizeHtml(html: string): string {
   return safe;
 }
 
-export const CAT_NAMES: Record<string, string> = {
-  ai: 'AI', tech: '科技', news: '新闻', finance: '财经',
-  entertainment: '娱乐', stocks: '股票', funds: '基金', energy: '新能源',
-  general: '综合',
-};
-export const CAT_COLORS: Record<string, string> = {
-  ai: 'bg-purple-100 text-purple-600', tech: 'bg-emerald-100 text-emerald-600',
-  news: 'bg-blue-100 text-blue-600', finance: 'bg-amber-100 text-amber-600',
-  entertainment: 'bg-pink-100 text-pink-600',
-  stocks: 'bg-rose-100 text-rose-600', funds: 'bg-yellow-100 text-yellow-700',
-  energy: 'bg-green-100 text-green-600',
-};
+/* 分类唯一来源：Home 的筛选条与各处徽章共用（badge 用于徽章文案，缺省取 label） */
+export const CATEGORIES: { key: string; label: string; badge?: string; color: string }[] = [
+  { key: 'all', label: '全部', color: '' },
+  { key: 'ai', label: 'AI 动态', badge: 'AI', color: 'border border-line text-muted' },
+  { key: 'tech', label: '科技', color: 'border border-line text-muted' },
+  { key: 'energy', label: '新能源', color: 'border border-line text-muted' },
+  { key: 'stocks', label: '股票', color: 'border border-line text-muted' },
+  { key: 'funds', label: '基金', color: 'border border-line text-muted' },
+  { key: 'science', label: '科学', color: 'border border-line text-muted' },
+  { key: 'health', label: '健康', color: 'border border-line text-muted' },
+  { key: 'news', label: '新闻', color: 'border border-line text-muted' },
+  { key: 'finance', label: '财经', color: 'border border-line text-muted' },
+  { key: 'auto', label: '汽车', color: 'border border-line text-muted' },
+  { key: 'sports', label: '体育', color: 'border border-line text-muted' },
+  { key: 'military', label: '军事', color: 'border border-line text-muted' },
+  { key: 'entertainment', label: '娱乐', color: 'border border-line text-muted' },
+  { key: 'general', label: '综合', color: 'border border-line text-muted' },
+];
+
+export const CAT_NAMES: Record<string, string> = Object.fromEntries(CATEGORIES.map(c => [c.key, c.badge || c.label]));
+export const CAT_COLORS: Record<string, string> = Object.fromEntries(CATEGORIES.map(c => [c.key, c.color]));
 
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';

@@ -27,20 +27,20 @@ export default function TrendingOverviewCard({ overview, loading, onRefresh, onK
     if (!loading && !hasOverview && !hasKeywords) return null;
 
     return (
-        <div className="rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 p-4 text-white shadow-md mb-4">
+        <div className="mb-4 rounded-xl border border-accent/25 bg-accent-soft p-4">
             <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 text-accent">
                     <Icon name="sparkle" className="w-4 h-4" />
                     <span className="text-[13px] font-semibold tracking-wide">AI 趋势总览</span>
                 </div>
                 <div className="flex items-center gap-2">
                     {overview?.generated_at && (
-                        <span className="text-[10px] text-white/70">
+                        <span className="text-[10px] text-muted">
                             {new Date(overview.generated_at).toLocaleString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
                         </span>
                     )}
                     <button
-                        className="p-1 rounded-full bg-white/15 hover:bg-white/25 transition cursor-pointer disabled:opacity-50"
+                        className="cursor-pointer rounded-full bg-fg/5 p-1 transition hover:bg-fg/10 disabled:opacity-50"
                         onClick={handleRefresh}
                         disabled={refreshing}
                         aria-label="刷新总览"
@@ -53,16 +53,16 @@ export default function TrendingOverviewCard({ overview, loading, onRefresh, onK
 
             {loading ? (
                 <div className="mt-3 space-y-2">
-                    <div className="h-3 bg-white/30 rounded animate-pulse w-full" />
-                    <div className="h-3 bg-white/30 rounded animate-pulse w-11/12" />
-                    <div className="h-3 bg-white/30 rounded animate-pulse w-4/5" />
+                    <div className="h-2.5 w-full animate-pulse rounded bg-fg/10" />
+                    <div className="h-2.5 w-11/12 animate-pulse rounded bg-fg/10" />
+                    <div className="h-2.5 w-4/5 animate-pulse rounded bg-fg/10" />
                 </div>
             ) : hasOverview ? (
-                <p className="mt-3 text-[12.5px] leading-relaxed text-white/95">{text}</p>
+                <p className="mt-3 text-[12.5px] leading-relaxed text-fg/85">{text}</p>
             ) : null}
 
             {!loading && !hasOverview && hasKeywords && (
-                <p className="mt-3 text-[11.5px] text-white/80">本次未生成总览，热门关键词如下：</p>
+                <p className="mt-3 text-[11.5px] text-muted">本次未生成总览，热门关键词如下：</p>
             )}
 
             {!loading && hasKeywords && (
@@ -72,12 +72,12 @@ export default function TrendingOverviewCard({ overview, loading, onRefresh, onK
                         return (
                             <button
                                 key={kw.word}
-                                className={`px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-sm text-[12px] font-medium transition cursor-pointer ${isBigram(kw.word) ? 'font-semibold' : ''}`}
+                                className={`cursor-pointer rounded-full border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-fg transition hover:border-accent/40 hover:text-accent ${isBigram(kw.word) ? 'font-semibold' : ''}`}
                                 onClick={() => onKeywordClick(kw.word)}
                                 title={`查看「${word}」`}
                             >
                                 {word}
-                                <span className="ml-1 text-[10px] text-white/70">{kw.count}</span>
+                                <span className="ml-1 text-[10px] text-muted">{kw.count}</span>
                             </button>
                         );
                     })}

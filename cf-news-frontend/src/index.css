@@ -1,35 +1,141 @@
 @import "tailwindcss";
 
-@theme {
-  --color-primary: #6366f1;
-  --color-primary-hover: #4f46e5;
-  --color-bg: #f8f9fb;
-  --color-bg-card: #ffffff;
-  --color-bg-hover: #f1f3f5;
-  --color-text: #1a1b2e;
-  --color-text-secondary: #4a4b61;
-  --color-text-muted: #8e90a5;
-  --color-border: #e8eaf0;
-  --color-border-light: #d4d6e0;
-  --color-success: #10b981;
-  --color-warning: #f59e0b;
-  --color-danger: #ef4444;
-  --color-accent-ai: #8b5cf6;
-  --color-accent-tech: #10b981;
-  --color-accent-news: #3b82f6;
-  --color-accent-finance: #f59e0b;
+/* 主题切换：<html class="dark"> 控制，浅色默认、深色可切（首屏脚本见 index.html） */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ── 语义色板：新代码用 bg-app / bg-surface / border-line / text-fg / text-muted / bg-accent ── */
+:root {
+  color-scheme: light;
+  --app: #f6f7f9;
+  --surface: #ffffff;
+  --elevated: #eff1f5;
+  --line: #e6e8ec;
+  --fg: #16181d;
+  --muted: #5e6470;
+  --accent: #4f5ef7;
+  --accent-soft: #eceeff;
+  --on-accent: #ffffff;
 }
+
+.dark {
+  color-scheme: dark;
+  --app: #0b0c0e;
+  --surface: #15171b;
+  --elevated: #1c1f25;
+  --line: #24272e;
+  --fg: #e9ebef;
+  --muted: #9aa1ad;
+  --accent: #7c8cff;
+  --accent-soft: #191d30;
+  --on-accent: #0b0c0e;
+}
+
+@theme inline {
+  --color-app: var(--app);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+
+  --radius-card: 0.75rem;
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.06);
+  --shadow-card-hover: 0 8px 24px -12px rgb(0 0 0 / 0.25);
+  --shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.35);
+}
+
+/* shortcut: 全站沿用 bg-white/gray-* 的中性类（约 600 处，含弹窗/趋势/粘贴板等子系统），
+   在 .dark 下重新声明这套调色板即可整体换肤，不必逐文件改写。
+   gray-800/900 之类“深色当表面”的用法只有阅读模式一处，已单独处理。
+   升级时机：新组件请直接用上面的语义色板。 */
+.dark {
+  --color-gray-50: #101216;
+  --color-gray-100: #1a1d22;
+  --color-gray-200: #24272e;
+  --color-gray-300: #454b55;
+  --color-gray-400: #7d8592;
+  --color-gray-500: #9aa1ad;
+  --color-gray-600: #b8bec8;
+  --color-gray-700: #ced3da;
+  --color-gray-800: #e4e7ec;
+  --color-gray-900: #f2f4f7;
+
+  /* indigo 作为唯一的强调色：文本用亮档，实心按钮仍用深档保证白字对比 */
+  --color-indigo-50: #14161f;
+  --color-indigo-100: #1a1e2e;
+  --color-indigo-200: #262c46;
+  --color-indigo-300: #3b4468;
+  --color-indigo-400: #8b97ff;
+  --color-indigo-500: #8b97ff;
+  --color-indigo-600: #a3adff;
+  --color-indigo-700: #c3caff;
+
+  /* shortcut: 面板里的彩色淡底徽标（*-50/100/200 + *-600/700 文字）在深色下改成同色低透明叠层，
+     否则浅色方块会在深色表面上“发亮”。升级时机：新徽标直接用 accent-soft / bg-fg/5。 */
+  --color-emerald-50: rgb(16 185 129 / 0.08);
+  --color-emerald-100: rgb(16 185 129 / 0.16);
+  --color-emerald-200: rgb(16 185 129 / 0.3);
+  --color-emerald-600: #34d399;
+  --color-emerald-700: #6ee7b7;
+  --color-amber-50: rgb(245 158 11 / 0.08);
+  --color-amber-100: rgb(245 158 11 / 0.16);
+  --color-amber-200: rgb(245 158 11 / 0.3);
+  --color-amber-600: #fbbf24;
+  --color-amber-700: #fcd34d;
+  --color-orange-50: rgb(249 115 22 / 0.08);
+  --color-orange-100: rgb(249 115 22 / 0.16);
+  --color-orange-200: rgb(249 115 22 / 0.3);
+  --color-orange-700: #fdba74;
+  --color-red-50: rgb(239 68 68 / 0.08);
+  --color-red-100: rgb(239 68 68 / 0.16);
+  --color-red-200: rgb(239 68 68 / 0.3);
+  --color-red-600: #f87171;
+  --color-red-700: #fca5a5;
+  --color-rose-50: rgb(244 63 94 / 0.08);
+  --color-rose-100: rgb(244 63 94 / 0.16);
+  --color-green-100: rgb(34 197 94 / 0.16);
+  --color-green-700: #86efac;
+  --color-blue-100: rgb(59 130 246 / 0.16);
+  --color-blue-700: #93c5fd;
+  --color-purple-50: rgb(168 85 247 / 0.08);
+  --color-purple-100: rgb(168 85 247 / 0.16);
+  --color-purple-700: #d8b4fe;
+  --color-teal-50: rgb(20 184 166 / 0.08);
+}
+
+/* 未被层包裹，优先于 utilities 层 */
+.dark .bg-indigo-500 { background-color: #5563e8; }
+.dark .bg-indigo-600,
+.dark .hover\:bg-indigo-600:hover { background-color: #4a58dd; }
+
+.dark .bg-white { background-color: var(--surface); }
+.dark .bg-white\/90 { background-color: color-mix(in srgb, var(--surface) 90%, transparent); }
+.dark .bg-white\/95 { background-color: color-mix(in srgb, var(--surface) 95%, transparent); }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
   -webkit-font-smoothing: antialiased;
-  background-color: var(--color-bg);
-  color: var(--color-text);
+  background-color: var(--app);
+  color: var(--fg);
 }
 
+::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .modal-content::-webkit-scrollbar { width: 6px; }
-.modal-content::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 3px; }
-.source-list { scrollbar-width: thin; }
+.modal-content::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+
+/* 阅读模式（详情弹窗内的“深色阅读”开关），固定深色，不随主题反转 */
+.reader-dark {
+  background-color: #0e1013;
+  color: #d9dde4;
+  border-color: #2a2e36;
+}
+.reader-dark .reader-dark-bar { background-color: #1a1d22; color: #ced3da; }
+.reader-dark .reader-dark-bar:hover { background-color: #23272f; }
 
 @keyframes slideUp { from { transform: translateY(16px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
@@ -38,3 +144,25 @@ body {
 @utility animate-slideIn { animation: slideIn 0.25s ease-out; }
 @utility animate-slideUp { animation: slideUp 0.25s ease-out; }
 @utility animate-fadeIn { animation: fadeIn 0.2s ease-out; }
+
+/* 卡片表面：只给真正有内容边界的块（要闻、详情） */
+@utility card { @apply rounded-card border border-line bg-surface; }
+
+/* 主要按钮（实心强调色） */
+@utility btn-primary { @apply inline-flex items-center justify-center gap-1 h-8 px-3 rounded-md text-[12px] font-medium bg-accent text-on-accent hover:brightness-110 active:scale-[0.97] transition duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 disabled:cursor-not-allowed; }
+
+/* 方形图标按钮：翻页箭头 / 关闭 / 刷新 */
+@utility btn-icon { @apply w-8 h-8 inline-flex items-center justify-center rounded-md text-[13px] font-medium border border-line text-muted hover:bg-elevated hover:text-fg active:scale-[0.95] transition duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-30 disabled:cursor-not-allowed; }
+
+/* 表单输入：搜索 / 下拉 */
+@utility input-field { @apply px-3 py-2 bg-elevated border border-line rounded-md text-[13px] text-fg outline-none transition placeholder:text-muted/70 focus:border-accent/60 focus:bg-surface focus:ring-2 focus:ring-accent/15; }
+
+@utility btn-detail { @apply px-3.5 py-2 rounded-md text-[13px] font-medium border border-line bg-surface text-muted hover:bg-elevated hover:text-fg active:scale-[0.97] transition duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40; }
+@utility btn-ghost { @apply inline-flex items-center justify-center gap-1 h-8 px-3 rounded-md text-[12px] font-medium text-muted hover:bg-elevated hover:text-fg active:scale-[0.97] transition duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent; }
+@utility btn-mini { @apply text-[12px] font-medium text-accent active:scale-[0.97] transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent; }
+
+/* 列表筛选按钮 */
+@utility btn-filter { @apply px-3 py-1.5 rounded-md text-[12px] font-medium border border-line text-muted hover:bg-elevated hover:text-fg transition duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 disabled:cursor-not-allowed; }
+
+/* 侧栏导航行 */
+@utility nav-row { @apply flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] text-left text-muted transition-colors duration-150 hover:bg-elevated hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent; }
