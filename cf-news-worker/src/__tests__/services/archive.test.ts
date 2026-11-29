@@ -196,8 +196,10 @@ describe('archive service — evictBatch 驱逐', () => {
     await db.prepare('INSERT INTO news_fts(rowid, title, description) VALUES (?,?,?)')
       .bind(600, 'old battery breakthrough', 'archivable').run();
     await db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('archive.enabled', '1')").run();
-    // 计数缓存先置为有效值，驱逐后必须被失效（expires_at=0 → 下次重算）
+    // 计数缓存先置为有效值，驱逐后必须被失效（expires_at 置为"刚过期"→ 下次重算，
+    // 不置 0：0 会被 remember 判为超龄、绕过单飞租约，引发并发全表 COUNT）
     await db.prepare("INSERT OR REPLACE INTO kv_cache (cache_key, value, expires_at) VALUES ('news_items_active_count', '99', 9999999999)").run();
+    await db.prepare("INSERT OR REPLACE INTO kv_cache (cache_key, value, expires_at) VALUES ('news_archive_count', '7', 9999999999)").run();
 
     const r = await evictBatch(env);
     expect(r.error).toBeUndefined();
@@ -225,8 +227,11 @@ describe('archive service — evictBatch 驱逐', () => {
     expect(await resolveNewsSide(env, 601)).toBe('main');
     const srcCount = await archive.prepare('SELECT COUNT(*) as c FROM news_sources').first() as any;
     expect(srcCount.c).toBeGreaterThanOrEqual(1);
-    const cnt = await db.prepare("SELECT expires_at FROM kv_cache WHERE cache_key = 'news_items_active_count'").first() as any;
-    expect(cnt.expires_at).toBe(0);
+    const cnt = await db.prepare("SELECT expires_at, value FROM kv_cache WHERE cache_key = 'news_items_active_count'").first() as any;
+    expect(cnt.expires_at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+    // 归档计数按搬迁量增量维护，不再每次重算
+    const archCnt = await db.prepare("SELECT value FROM kv_cache WHERE cache_key = 'news_archive_count'").first() as any;
+    expect(Number(archCnt.value)).toBe(8);
   });
 
   it('幂等 — 无可迁移行时 moved=0 且不报错', async () => {

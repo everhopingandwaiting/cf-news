@@ -44,14 +44,27 @@ current_version() {
   local db="$1"
   local output
   local version
+  local errfile
+  errfile=$(mktemp)
   if ! output=$(docker run --rm "${DOCKER_ENV_ARGS[@]}" \
     -v "$ROOT:/app" -v /app/node_modules --network=host \
     cf-news-worker npx wrangler d1 execute "$db" --remote --json \
     --command="SELECT value FROM app_config WHERE key='schema_version'" \
-    2>/dev/null); then
-    echo "0"
-    return
+    2>"$errfile"); then
+    # 只有"表不存在"（全新库）才能当成 0；读配额耗尽等平台错误若也当 0，会把 41 个迁移
+    # 全部重跑一遍（041 建索引就是 11 万行写），正好撞穿当日写额度。
+    # wrangler 4.x 把 SQL 错误 JSON 打到 stdout（stderr 只有 npm 提示），两边都要看。
+    if grep -q "no such table" "$errfile" || printf '%s' "$output" | grep -q "no such table"; then
+      rm -f "$errfile"
+      echo "0"
+      return
+    fi
+    echo "读取 $db 的 schema_version 失败，拒绝按 0 重跑迁移：" >&2
+    tail -5 "$errfile" >&2
+    rm -f "$errfile"
+    exit 1
   fi
+  rm -f "$errfile"
 
   version=$(printf '%s\n' "$output" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\)".*/\1/p' | head -n 1)
   if [ -n "$version" ]; then

@@ -78,4 +78,38 @@ describe('kv_cache helpers', () => {
     expect(await remember(db, 'robust', 60, compute)).toBe('ok');
     expect(calls).toBe(2);
   });
+
+  it('过期后仍保留旧值：别人持有重建租约时直接吃 stale，不重复全表 COUNT', async () => {
+    resetDb();
+    clearMemCache();
+    const db = getDb(newEnv());
+    await setCache(db, 'stale', JSON.stringify(7), 60);
+    await db.run(sql`UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000) - 60} WHERE cache_key = 'stale'`);
+    // 别的 isolate 已经抢到租约
+    await setCache(db, 'stale:rebuild', 'other-isolate', 120);
+    let calls = 0;
+    expect(await remember(db, 'stale', 60, async () => { calls++; return 99; })).toBe(7);
+    expect(calls).toBe(0);
+  });
+
+  it('过期且无租约时重算并写入新值，租约被本次持有', async () => {
+    resetDb();
+    clearMemCache();
+    const db = getDb(newEnv());
+    await setCache(db, 'stale2', JSON.stringify(1), 60);
+    await db.run(sql`UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000) - 60} WHERE cache_key = 'stale2'`);
+    expect(await remember(db, 'stale2', 60, async () => 2)).toBe(2);
+    expect(await getCache(db, 'stale2')).toBe('2');
+    expect(await getCache(db, 'stale2:rebuild')).toBeTruthy();
+  });
+
+  it('旧值超过 7 天上限时不再吃 stale，即使租约被占也重算', async () => {
+    resetDb();
+    clearMemCache();
+    const db = getDb(newEnv());
+    await setCache(db, 'ancient', JSON.stringify(1), 60);
+    await db.run(sql`UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000) - 8 * 24 * 3600} WHERE cache_key = 'ancient'`);
+    await setCache(db, 'ancient:rebuild', 'other-isolate', 120);
+    expect(await remember(db, 'ancient', 60, async () => 3)).toBe(3);
+  });
 });

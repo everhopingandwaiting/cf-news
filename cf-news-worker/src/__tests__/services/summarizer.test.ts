@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MockD1 } from '../mock-d1';
 import { resetDb } from '../../db';
-import { getBatchSizes, getSummaryBatchSize } from '../../services/summarizer';
+import { getBatchSizes, getSummaryBatchSize, warmPerspectives } from '../../services/summarizer';
 import type { Bindings } from '../../types';
 
 let db: MockD1;
@@ -62,5 +62,23 @@ describe('summarizer batch sizing', () => {
       { provider: 'groq', model_id: 'tiny-ctx', score: 90, enabled: 1, type: 'text', context_size: 500, max_output: 120 },
     ]);
     expect(await getBatchSizes(makeEnv())).toEqual({ large: 1, small: 1 });
+  });
+});
+
+describe('warmPerspectives', () => {
+  beforeEach(async () => {
+    resetDb();
+    db = new MockD1();
+  });
+
+  it('does nothing once the daily cap is reached', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const expires = Math.floor(Date.now() / 1000) + 3600;
+    await db.exec(`INSERT INTO kv_cache (cache_key, value, expires_at) VALUES ('persp:warm:${day}', '30', ${expires})`);
+    expect(await warmPerspectives(makeEnv())).toEqual({ attempted: 0, made: 0 });
+  });
+
+  it('returns zero when there are no recent articles', async () => {
+    expect(await warmPerspectives(makeEnv())).toEqual({ attempted: 0, made: 0 });
   });
 });

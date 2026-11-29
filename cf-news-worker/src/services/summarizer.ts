@@ -1,59 +1,30 @@
 import { Bindings, NewsQueueMessage } from '../types';
-import { getConfig, getConfigInt, getAvailableModels, getAvailableModelSpecs, getProviderInfo, getProviderOrder, callAI, doOpenAICompat as aiDoOpenAICompat, doCF as aiDoCF } from './aiProvider';
+import { getConfig, getConfigInt, getAvailableModelSpecs, getProviderOrder, callAI, type AIOptions } from './aiProvider';
 import { fetchRichArticleContent } from './contentFetcher';
 import { eq, and, sql } from 'drizzle-orm';
 import { getDb, type DbClient } from '../db';
 import { newsSummaries, newsAiTake, newsPerspectives, newsItems } from '../db/schema';
 import { loadStopWords } from './stopWordsCache';
 import { dbForNews, fetchNewsBundle } from './archive';
+import { getCache, setCache } from './cache';
 
 function cleanText(text: string): string {
     return text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 
-async function tryModels(
-    env: Bindings, models: string[],
-    caller: (env: Bindings, model: string, prompt: string, newsId?: number, newsTitle?: string) => Promise<string | null>,
-    prompt: string, newsId?: number, newsTitle?: string
-): Promise<string | null> {
-    for (const model of models) {
-        const result = await caller(env, model, prompt, newsId, newsTitle);
-        if (result) return result;
-    }
-    return null;
-}
-
-async function doOpenAICompat(
-    env: Bindings, provider: string, baseUrl: string, apiKey: string,
-    model: string, prompt: string, newsId?: number, newsTitle?: string
-): Promise<string | null> {
-    const maxTokens = await getConfigInt(env, 'summary_max_tokens', 180);
-    const temp = parseFloat(await getConfig(env, 'summary_temperature') || '0.3');
-    return aiDoOpenAICompat(env, provider, baseUrl, apiKey, model,
-        [{ role: 'user', content: prompt }],
-        { max_tokens: maxTokens, temperature: temp, news_id: newsId, news_title: newsTitle }
-    );
-}
-
-async function doCF(env: Bindings, model: string, prompt: string, newsId?: number, newsTitle?: string): Promise<string | null> {
-    const maxTokens = await getConfigInt(env, 'summary_max_tokens', 180);
-    const temp = parseFloat(await getConfig(env, 'summary_temperature') || '0.3');
-    return aiDoCF(env, model, [{ role: 'user', content: prompt }],
-        { max_tokens: maxTokens, temperature: temp, news_id: newsId, news_title: newsTitle }
-    );
-}
-
-const PROVIDER_MAP: Record<string, (env: Bindings, model: string, prompt: string, newsId?: number, newsTitle?: string) => Promise<string | null>> = {
-    cloudflare: doCF,
-    nvidia: doCF,
-    openrouter: doCF,
-    mango: doCF,
-};
-
-async function doGeneric(env: Bindings, provider: string, model: string, prompt: string, newsId?: number, newsTitle?: string): Promise<string | null> {
-    const info = await getProviderInfo(env, provider);
-    if (!info) return null;
-    return doOpenAICompat(env, provider, info.base_url, info.api_key, model, prompt, newsId, newsTitle);
+/**
+ * 摘要链路统一走 callAI：以前这里各有一套 tryModels / doOpenAICompat / doCF /
+ * PROVIDER_MAP 复刻（且 PROVIDER_MAP 把 nvidia/openrouter/mango 也映射到 doCF），
+ * 与 aiProvider 的 provider 顺序、禁用/失败模型过滤、max_models_per_provider 逻辑重叠。
+ * 现在只保留 callAI 一份实现；tunable 由调用方取一次后传入，避免每次尝试重读配置。
+ */
+async function summaryOptions(env: Bindings, newsId?: number, newsTitle?: string): Promise<AIOptions> {
+    return {
+        max_tokens: await getConfigInt(env, 'summary_max_tokens', 180),
+        temperature: parseFloat(await getConfig(env, 'summary_temperature') || '0.3'),
+        news_id: newsId,
+        news_title: newsTitle,
+    };
 }
 
 export async function generateSummary(env: Bindings, item: { id?: number; title: string; description?: string; content?: string }): Promise<string | null> {
@@ -65,29 +36,8 @@ export async function generateSummary(env: Bindings, item: { id?: number; title:
     const tmpl = await getConfig(env, 'prompt_template') || 'Summarize the news below in 2 concise Chinese sentences. Output ONLY the 2 sentences — no labels, no notes, no English.\n\n{{TEXT}}';
     const prompt = tmpl.replace('{{TEXT}}', combined);
 
-    const order = await getProviderOrder(env);
-    const maxModels = await getMaxModelsPerProvider(env);
-
-    for (const provider of order) {
-        if (provider !== 'cloudflare') {
-            const info = await getProviderInfo(env, provider);
-            if (!info) continue;
-        }
-
-        const models = await getAvailableModels(env, provider, maxModels);
-        if (models.length === 0) continue;
-
-        let caller = PROVIDER_MAP[provider];
-
-        if (provider !== 'cloudflare') {
-            const p = provider;
-            caller = (env, model, prompt, newsId, newsTitle) => doGeneric(env, p, model, prompt, newsId, newsTitle);
-        }
-
-        const result = await tryModels(env, models, caller, prompt, item.id, item.title);
-        if (result) return result?.trim() || null;
-    }
-    return null;
+    const result = await callAI(env, prompt, await summaryOptions(env, item.id, item.title));
+    return result?.trim() || null;
 }
 
 // 摘要成功后不再在同一 invocation 内 fire-and-forget 生成毒舌点评/实体抽取：
@@ -173,11 +123,6 @@ export async function getBatchSizes(env: Bindings): Promise<BatchSizes> {
 
 export async function getSummaryBatchSize(env: Bindings): Promise<number> {
     return (await getBatchSizes(env)).small;
-}
-
-async function getMaxModelsPerProvider(env: Bindings): Promise<number> {
-    const configured = await getConfigInt(env, 'ai_max_models_per_provider', 2);
-    return Math.min(Math.max(configured, 1), 5);
 }
 
 export async function generateBatchSummariesForNews(
@@ -315,38 +260,17 @@ export async function generateAITake(env: Bindings, newsId: number, item: { titl
     if (existing) return;
 
     const prompt = TAKE_PROMPT.replace('{{TITLE}}', item.title || '');
-    const order = await getProviderOrder(env);
-
-    for (const provider of order) {
-        if (provider !== 'cloudflare') {
-            const info = await getProviderInfo(env, provider);
-            if (!info) continue;
-        }
-        const maxModels = await getMaxModelsPerProvider(env);
-        const models = await getAvailableModels(env, provider, maxModels);
-        if (models.length === 0) continue;
-
-        for (const model of models) {
-            let text: string | null = null;
-            if (provider === 'cloudflare') {
-                text = await doCF(env, model, prompt);
-            } else {
-                const info = await getProviderInfo(env, provider);
-                if (!info) continue;
-                text = await doOpenAICompat(env, provider, info.base_url, info.api_key, model, prompt);
-            }
-            if (text && text.length > 3 && text.length < 200) {
-                const existing = await db.select({ news_id: newsAiTake.news_id })
-                    .from(newsAiTake)
-                    .where(eq(newsAiTake.news_id, newsId))
-                    .get();
-                if (existing) {
-                    await db.update(newsAiTake).set({ take: text }).where(eq(newsAiTake.news_id, newsId));
-                } else {
-                    await db.insert(newsAiTake).values({ news_id: newsId, take: text });
-                }
-                return;
-            }
+    const text = await callAI(env, prompt, await summaryOptions(env));
+    // 长度守卫保留：模型偶尔回空话/超长，宁可这条没有吐槽也不入库
+    if (text && text.length > 3 && text.length < 200) {
+        const existing = await db.select({ news_id: newsAiTake.news_id })
+            .from(newsAiTake)
+            .where(eq(newsAiTake.news_id, newsId))
+            .get();
+        if (existing) {
+            await db.update(newsAiTake).set({ take: text }).where(eq(newsAiTake.news_id, newsId));
+        } else {
+            await db.insert(newsAiTake).values({ news_id: newsId, take: text });
         }
     }
 }
@@ -446,35 +370,8 @@ export async function generatePerspectives(env: Bindings, newsId: number): Promi
         const articles = rows.map((r, i) => `【来源${i + 1}】${r.source_name || '未知'}\n标题：${r.title}\n摘要：${(r.description || '').substring(0, 200)}`).join('\n\n');
         const prompt = PERSPECTIVE_PROMPT.replace('{{ARTICLES}}', articles);
 
-        const order = await getProviderOrder(env);
-        let perspective = '';
-        for (const provider of order) {
-            if (provider !== 'cloudflare') {
-                const info = await getProviderInfo(env, provider);
-                if (!info) continue;
-            }
-            const maxModels = await getMaxModelsPerProvider(env);
-            const models = await getAvailableModels(env, provider, maxModels);
-            if (models.length === 0) continue;
-
-            let caller: any;
-            if (provider !== 'cloudflare') {
-                const p = provider;
-                caller = (e: any, m: string, p2: string) => doGeneric(e, p, m, p2);
-            } else {
-                caller = doCF;
-            }
-
-            for (const model of models) {
-                const result = await caller(env, model, prompt);
-                if (result && result.length > 20) {
-                    perspective = result;
-                    break;
-                }
-            }
-            if (perspective) break;
-        }
-
+        const result = await callAI(env, prompt, await summaryOptions(env));
+        const perspective = result && result.length > 20 ? result : '';
         if (!perspective) return null;
 
         const relatedIds = rows.map(r => r.id).join(',');
@@ -488,6 +385,55 @@ export async function generatePerspectives(env: Bindings, newsId: number): Promi
         console.error('generatePerspectives error:', e);
         return null;
     }
+}
+
+/**
+ * 观点光谱原本只在用户点开时生成，冷门文章永远空白（全表仅 5 行）。
+ * 每 15 分钟预热 1 篇最近 24h 的新稿；每篇只试一次（kv_cache 标记 24h），
+ * 日上限 30 次 —— 失败不重试，避免白烧 provider 配额。
+ */
+export async function warmPerspectives(env: Bindings): Promise<{ attempted: number; made: number }> {
+    const db = getDb(env);
+    const dayKey = `persp:warm:${new Date().toISOString().slice(0, 10)}`;
+    const used = Number(await getCache(db, dayKey)) || 0;
+    if (used >= 30) return { attempted: 0, made: 0 };
+
+    // 优先挑"热点词命中"的文章：单条孤稿没有同事件报道，预热必然白跑。
+    // 关键词只有几十个且全部来自最新桶，先取关键词、再取最近候选标题在内存里过滤——
+    // 原来 `JOIN ... ON n.title LIKE '%'||t.keyword||'%'` 是前导通配，每个关键词全扫
+    // 48h 窗口（2026-11-27 D1 日读 5M 被打满的第三个来源）。
+    const keywords = await db.all<{ keyword: string }>(sql`
+        SELECT keyword FROM trending_topics
+        WHERE date_hour = (SELECT MAX(date_hour) FROM trending_topics)
+          AND instr(keyword, '_') = 0
+          AND LENGTH(keyword) >= 2
+        ORDER BY count DESC
+        LIMIT 8
+    `);
+    const candidates = await db.all<{ id: number; title: string }>(sql`
+        SELECT n.id, n.title FROM news_items n
+        WHERE n.is_deleted = 0
+          AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-48 hours')
+          AND NOT EXISTS (SELECT 1 FROM news_perspectives p WHERE p.news_id = n.id)
+        ORDER BY n.id DESC
+        LIMIT 200
+    `);
+    const rows = keywords.length
+        ? candidates.filter(c => keywords.some(k => c.title.includes(k.keyword))).slice(0, 10)
+        : [];
+
+    let attempted = 0;
+    let made = 0;
+    for (const row of rows) {
+        const tryKey = `persp:try:${row.id}`;
+        if (await getCache(db, tryKey)) continue;
+        await setCache(db, tryKey, '1', 86400);
+        attempted++;
+        if (await generatePerspectives(env, row.id)) made++;
+        break;
+    }
+    if (attempted) await setCache(db, dayKey, String(used + attempted), 172800);
+    return { attempted, made };
 }
 
 export async function generatePendingSummaries(env: Bindings): Promise<void> {
@@ -522,7 +468,7 @@ export async function generatePendingSummaries(env: Bindings): Promise<void> {
         SELECT id, title, url FROM news_items 
         WHERE LENGTH(COALESCE(content,'')) < 300 AND LENGTH(COALESCE(description,'')) < 300
         AND url IS NOT NULL
-        AND created_at >= datetime('now', '-7 days')
+        AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-7 days')
         ORDER BY created_at DESC
         LIMIT 5
     `) : [];
@@ -561,7 +507,7 @@ export async function generatePendingSummaries(env: Bindings): Promise<void> {
         FROM news_items 
         WHERE summary_pending = 1
         AND (LENGTH(COALESCE(content,'')) >= 300 OR LENGTH(COALESCE(description,'')) >= 300)
-        AND created_at >= datetime('now', '-7 days')
+        AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-7 days')
         ORDER BY created_at DESC
         LIMIT 40
     `);

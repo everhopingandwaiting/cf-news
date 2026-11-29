@@ -4,9 +4,11 @@ import { generatePerspectives } from '../services/summarizer';
 import { eq, sql, and, count, desc, like, SQL } from 'drizzle-orm';
 import { getDb, getArchiveDb, type DbClient } from '../db';
 import { newsItems, newsSources, newsSummaries, newsAiTake, newsComments, newsFts } from '../db/schema';
-import { NEWS_ACTIVE_COUNT_KEY, NEWS_ACTIVE_COUNT_TTL, NEWS_ARCHIVE_COUNT_KEY, NEWS_FILTERED_COUNT_TTL, NEWS_CATEGORIES_KEY, NEWS_CATEGORIES_TTL, remember } from '../services/cache';
+import { NEWS_ACTIVE_COUNT_KEY, NEWS_ACTIVE_COUNT_TTL, NEWS_ARCHIVE_COUNT_KEY, NEWS_ARCHIVE_COUNT_TTL, NEWS_FILTERED_COUNT_TTL, NEWS_CATEGORIES_KEY, NEWS_CATEGORIES_TTL, remember } from '../services/cache';
 import { fetchNewsDetail, fetchCommentCounts, searchFtsBoth, dbForNews } from '../services/archive';
 import { verifyJWT } from './auth';
+import { edgeGet, edgePut, staleGet, stalePut, saveSnapshot, readSnapshot } from '../services/edgeCache';
+import { escapeLike } from '../services/escapeLike';
 
 const news = new Hono<{ Bindings: Bindings }>();
 
@@ -27,10 +29,6 @@ const REGION_HINTS: { code: string; name: string; terms: string[] }[] = [
 function parseHours(value: string | undefined, fallback = 24, max = 168): number {
     const hours = parseInt(value || String(fallback), 10);
     return Number.isFinite(hours) && hours > 0 ? Math.min(hours, max) : fallback;
-}
-
-function escapeLike(value: string): string {
-    return value.replace(/[%_\\]/g, '\\$&');
 }
 
 function normalizeKeyword(value: string): string {
@@ -71,10 +69,7 @@ news.get('/', async (c) => {
         });
     }
 
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cache = caches.default;
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
@@ -115,7 +110,7 @@ news.get('/', async (c) => {
         if (indexedIds && indexedIds.length > 0) {
             conds.push(sql`n.id IN (${sql.raw(indexedIds.join(','))})`);
         } else {
-            const escaped = search.replace(/[%_\\]/g, '\\$&');
+            const escaped = escapeLike(search);
             conds.push(sql`n.title LIKE ${'%' + escaped + '%'} ESCAPE '\\'`);
         }
     }
@@ -149,7 +144,7 @@ news.get('/', async (c) => {
                 LEFT JOIN news_summaries ns ON ns.news_id = n.id
                 LEFT JOIN news_ai_take nt ON nt.news_id = n.id
                 WHERE ${whereClause}
-                ORDER BY n.created_at DESC
+                ORDER BY n.published_at DESC, n.id DESC
                 LIMIT ${lim} OFFSET ${off}
             `);
 
@@ -177,7 +172,7 @@ news.get('/', async (c) => {
             if (isDefaultList) {
                 const [mc, ac] = await Promise.all([
                     remember(db, NEWS_ACTIVE_COUNT_KEY, NEWS_ACTIVE_COUNT_TTL, countMain),
-                    remember(db, NEWS_ARCHIVE_COUNT_KEY, NEWS_ACTIVE_COUNT_TTL, countArch),
+                    remember(db, NEWS_ARCHIVE_COUNT_KEY, NEWS_ARCHIVE_COUNT_TTL, countArch),
                 ]);
                 return { mc, ac };
             }
@@ -268,20 +263,28 @@ news.get('/', async (c) => {
         const response = c.json(result);
         // 搜索结果同样入边缘缓存 60s：cacheKey 含完整 URL（search 词）+ cacheVer，新数据入库即失效
         response.headers.set('Cache-Control', 'public, max-age=60, s-maxage=60');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
+        stalePut(c, response);
+        saveSnapshot(c, response, page);
         return response;
     } catch (error) {
         console.error('Error fetching news:', error);
+        // D1 日读配额打满时全站读失败，宁可返回上一次的列表（标记 X-Stale）也别 500。
+        // 先本 colo 的 stale 副本，再全站 KV 快照（别的 colo 成功渲染过就有的那份）。
+        const stale = await staleGet(c);
+        if (stale) {
+            saveSnapshot(c, stale, page);
+            return stale;
+        }
+        const snapshot = await readSnapshot(c, page);
+        if (snapshot) return snapshot;
         return c.json({ error: '获取新闻失败' }, 500);
     }
 });
 
 // GET /timeline — Event timeline for a search term or recent important news
 news.get('/timeline', async (c) => {
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cache = caches.default;
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const keyword = normalizeKeyword(c.req.query('keyword') || '');
@@ -289,7 +292,7 @@ news.get('/timeline', async (c) => {
     const db = getDb(c.env);
     try {
         const timelineTime = sql`COALESCE(n.published_at, n.created_at)`;
-        const conds: SQL[] = [sql`n.is_deleted = 0`, sql`${timelineTime} >= datetime('now', '-' || ${hours} || ' hours')`];
+        const conds: SQL[] = [sql`n.is_deleted = 0`, sql`${timelineTime} >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')`];
         if (keyword) {
             const escaped = escapeLike(keyword);
             conds.push(sql`(n.title LIKE ${'%' + escaped + '%'} ESCAPE '\\' OR n.description LIKE ${'%' + escaped + '%'} ESCAPE '\\')`);
@@ -313,7 +316,7 @@ news.get('/timeline', async (c) => {
         }));
         const response = c.json({ keyword: keyword || null, events });
         response.headers.set('Cache-Control', 'public, max-age=180, s-maxage=180');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('timeline error:', error);
@@ -323,10 +326,7 @@ news.get('/timeline', async (c) => {
 
 // GET /map — Region distribution inferred from titles/descriptions
 news.get('/map', async (c) => {
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cache = caches.default;
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const hours = parseHours(c.req.query('hours'), 24);
@@ -337,7 +337,7 @@ news.get('/map', async (c) => {
                    s.name as source_name, s.language as source_lang
             FROM news_items n
             LEFT JOIN news_sources s ON n.source_id = s.id
-            WHERE n.is_deleted = 0 AND n.created_at >= datetime('now', '-' || ${hours} || ' hours')
+            WHERE n.is_deleted = 0 AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')
             ORDER BY COALESCE(n.published_at, n.created_at) DESC
             LIMIT 300
         `);
@@ -352,7 +352,7 @@ news.get('/map', async (c) => {
         }
         const response = c.json({ regions: Array.from(byRegion.values()).sort((a, b) => b.count - a.count) });
         response.headers.set('Cache-Control', 'public, max-age=180, s-maxage=180');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('map error:', error);
@@ -368,13 +368,11 @@ news.get('/fresh-view', async (c) => {
     const authHeader = c.req.header('Authorization') || '';
     // 个性化响应（带 Authorization）不读不写边缘缓存；匿名请求缓存 120s（key 含 exclude/limit + cacheVer）
     const anonymous = !authHeader.startsWith('Bearer ');
-    const cache = caches.default;
     let cacheKey: Request | null = null;
     if (anonymous) {
-        const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-        cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-        const cached = await cache.match(cacheKey);
-        if (cached) return cached;
+        const edge = await edgeGet(c);
+        cacheKey = edge.key;
+        if (edge.cached) return edge.cached;
     }
     const db = getDb(c.env);
     try {
@@ -402,7 +400,7 @@ news.get('/fresh-view', async (c) => {
             }
         }
 
-        const conds: SQL[] = [sql`n.is_deleted = 0`, sql`n.created_at >= datetime('now', '-72 hours')`];
+        const conds: SQL[] = [sql`n.is_deleted = 0`, sql`n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-72 hours')`];
         if (exclude.length > 0) conds.push(sql`n.category NOT IN (${sql.join(exclude.map(cat => sql`${cat}`), sql`, `)})`);
         // 候选池：优先有摘要、按时间倒序，取最多 30 条后在 JS 中按新颖度重排
         const rows = await db.all<any>(sql`
@@ -446,7 +444,7 @@ news.get('/fresh-view', async (c) => {
         const response = c.json({ recommendations: recommendations.slice(0, limit) });
         if (cacheKey) {
             response.headers.set('Cache-Control', 'public, max-age=120, s-maxage=120');
-            c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+            edgePut(c, cacheKey, response);
         }
         return response;
     } catch (error) {
@@ -487,10 +485,7 @@ news.get('/:id/credibility', async (c) => {
     const id = parseInt(c.req.param('id'), 10);
     if (!Number.isFinite(id)) return c.json({ error: 'Invalid id' }, 400);
     // 边缘缓存 600s：±72h 佐证窗口相对文章固定，新文章入库由 cacheVer 失效
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cache = caches.default;
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     try {
@@ -548,7 +543,7 @@ news.get('/:id/credibility', async (c) => {
             articles: matches.slice(0, 6),
         });
         response.headers.set('Cache-Control', 'public, max-age=600, s-maxage=600');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('credibility error:', error);
@@ -584,10 +579,7 @@ news.get('/sources/list', async (c) => {
 });
 
 news.get('/categories/list', async (c) => {
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cache = caches.default;
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const db = getDb(c.env);
@@ -620,7 +612,7 @@ news.get('/categories/list', async (c) => {
         });
         const response = c.json({ categories });
         response.headers.set('Cache-Control', 'public, max-age=600, s-maxage=600');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('Error fetching categories:', error);

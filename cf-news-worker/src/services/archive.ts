@@ -3,7 +3,7 @@ import { getDb, getArchiveDb, type DbClient } from '../db';
 import { sql, eq } from 'drizzle-orm';
 import { newsItems, newsSources, newsSummaries, newsAiTake, newsEntities, newsPerspectives } from '../db/schema';
 import { getConfig, getConfigInt } from './aiProvider';
-import { getCache, setCache } from './cache';
+import { getCache, setCache, incrementCache, NEWS_ARCHIVE_COUNT_KEY, NEWS_ARCHIVE_COUNT_TTL } from './cache';
 
 /**
  * 冷热归档分库（方案 C）核心服务。
@@ -246,6 +246,17 @@ function chunkRows<T>(rows: T[], cols: number): T[][] {
     return chunks;
 }
 
+/** 删除一批新闻的全部关联行：先子表，再 FTS，最后父行（不依赖 CASCADE）。 */
+async function deleteNewsCascade(db: DbClient, ids: number[]): Promise<void> {
+    const idList = sql.raw(ids.join(','));
+    await db.run(sql`DELETE FROM news_summaries WHERE news_id IN (${idList})`);
+    await db.run(sql`DELETE FROM news_ai_take WHERE news_id IN (${idList})`);
+    await db.run(sql`DELETE FROM news_entities WHERE news_id IN (${idList})`);
+    await db.run(sql`DELETE FROM news_perspectives WHERE news_id IN (${idList})`);
+    await db.run(sql`DELETE FROM news_fts WHERE rowid IN (${idList})`);
+    await db.run(sql`DELETE FROM news_items WHERE id IN (${idList})`);
+}
+
 /** 把主库选中的行批量 INSERT 到归档库（onConflictDoNothing → 崩溃重跑幂等）。 */
 async function copyRows(
     main: DbClient,
@@ -364,12 +375,7 @@ export async function evictBatch(
             `);
 
             // 2) 主库删除：先子表（不依赖 CASCADE），再 FTS，最后父行
-            await main.run(sql`DELETE FROM news_summaries WHERE news_id IN (${idList})`);
-            await main.run(sql`DELETE FROM news_ai_take WHERE news_id IN (${idList})`);
-            await main.run(sql`DELETE FROM news_entities WHERE news_id IN (${idList})`);
-            await main.run(sql`DELETE FROM news_perspectives WHERE news_id IN (${idList})`);
-            await main.run(sql`DELETE FROM news_fts WHERE rowid IN (${idList})`);
-            await main.run(sql`DELETE FROM news_items WHERE id IN (${idList})`);
+            await deleteNewsCascade(main, ids);
 
             moved += ids.length;
             budget -= ids.length;
@@ -419,12 +425,13 @@ async function recordEvictSnapshot(
             error,
         }), 7 * 24 * 3600);
         if (moved > 0) {
-            // 计数/分类缓存失效 → 下次请求按双库重算（迁移只搬不删总量语义）
+            // 归档计数按搬迁量增量维护：迁入多少加多少，省掉每个过滤组合再全扫归档 10 万行。
+            // 其余计数/分类缓存只标记"刚过期"（expires_at = now），由 remember 的单飞租约
+            // 重算；置 0 会被判超龄，绕过租约 → 2026-11-29 00:00 那样在整点被并发重算打穿。
+            await incrementCache(main, NEWS_ARCHIVE_COUNT_KEY, moved, NEWS_ARCHIVE_COUNT_TTL);
             await main.run(sql`
-                UPDATE kv_cache SET expires_at = 0
-                WHERE cache_key = 'news_items_active_count'
-                   OR cache_key = 'news_archive_count'
-                   OR cache_key = 'news_categories_list'
+                UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000)}
+                WHERE cache_key IN ('news_items_active_count', 'news_categories_list')
                    OR cache_key LIKE 'news_count:%'
             `);
         }
@@ -481,15 +488,9 @@ export async function pruneArchive(
             `);
             const ids = picked.map(r => Number(r.id)).filter(id => Number.isFinite(id));
             if (ids.length === 0) break;
-            const idList = sql.raw(ids.join(','));
 
-            // 先子表后 FTS 再主行，与 evictBatch 的主库删除同序
-            await arch.run(sql`DELETE FROM news_summaries WHERE news_id IN (${idList})`);
-            await arch.run(sql`DELETE FROM news_ai_take WHERE news_id IN (${idList})`);
-            await arch.run(sql`DELETE FROM news_entities WHERE news_id IN (${idList})`);
-            await arch.run(sql`DELETE FROM news_perspectives WHERE news_id IN (${idList})`);
-            await arch.run(sql`DELETE FROM news_fts WHERE rowid IN (${idList})`);
-            await arch.run(sql`DELETE FROM news_items WHERE id IN (${idList})`);
+            // 与 evictBatch 的主库删除同序：先子表后 FTS 再主行
+            await deleteNewsCascade(arch, ids);
 
             pruned += ids.length;
             batches++;
@@ -500,5 +501,16 @@ export async function pruneArchive(
         return { pruned, batches, error: describeError(e) };
     }
     if (pruned === 0) return { pruned: 0, batches: 0, reason: 'no-candidates' };
+    // 归档计数同样按清理量增量维护（负数递减），与 evictBatch 的 +moved 对称
+    try {
+        const main = getDb(env);
+        await incrementCache(main, NEWS_ARCHIVE_COUNT_KEY, -pruned, NEWS_ARCHIVE_COUNT_TTL);
+        await main.run(sql`
+            UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000)}
+            WHERE cache_key = 'news_categories_list' OR cache_key LIKE 'news_count:%'
+        `);
+    } catch (e) {
+        console.error('pruneArchive: count bookkeeping skipped:', e);
+    }
     return { pruned, batches };
 }

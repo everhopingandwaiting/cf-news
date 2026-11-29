@@ -46,6 +46,8 @@ CREATE INDEX IF NOT EXISTS idx_news_items_category ON news_items(category);
 CREATE INDEX IF NOT EXISTS idx_news_items_published ON news_items(published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_news_items_created ON news_items(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_news_items_list ON news_items(is_deleted, created_at DESC);
+-- 列表排序走 COALESCE(published_at, created_at)：表达式索引避免全表扫 + 临时排序
+CREATE INDEX IF NOT EXISTS idx_news_items_sort ON news_items(is_deleted, published_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_news_items_cat_created ON news_items(is_deleted, category, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_news_items_src_created ON news_items(is_deleted, source_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_news_dedup_hash ON news_items(dedup_hash);

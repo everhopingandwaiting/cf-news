@@ -113,6 +113,25 @@ describe('News API', () => {
     expect(body.pagination.total).toBe(0);
   });
 
+  it('GET /api/news - literal % and _ in search match text, not wildcards', async () => {
+    await db.seed('news_items', [
+      { id: 60, source_id: 1, title: 'Battery at 100% capacity', url: 'https://lit/pct', category: 'tech', is_deleted: 0 },
+      { id: 61, source_id: 1, title: 'Battery at 100 percent capacity', url: 'https://lit/pct2', category: 'tech', is_deleted: 0 },
+      { id: 62, source_id: 1, title: 'snake_case article', url: 'https://lit/us', category: 'tech', is_deleted: 0 },
+      { id: 63, source_id: 1, title: 'snakeXcase article', url: 'https://lit/us2', category: 'tech', is_deleted: 0 },
+    ]);
+
+    const pct = await request(app, db, '/api/news?search=100%25');
+    expect(pct.status).toBe(200);
+    expect(pct.body.news.map((n: any) => n.id)).toContain(60);
+    expect(pct.body.news.map((n: any) => n.id)).not.toContain(61);
+
+    const underscore = await request(app, db, '/api/news?search=snake_case');
+    expect(underscore.status).toBe(200);
+    expect(underscore.body.news.map((n: any) => n.id)).toContain(62);
+    expect(underscore.body.news.map((n: any) => n.id)).not.toContain(63);
+  });
+
   it('GET /api/news - filters by source, language, and summary state', async () => {
     await db.seed('news_sources', [
       { id: 10, name: 'English Source', feed_url: 'https://en/rss', category: 'tech', language: 'en', sort_order: 10 },

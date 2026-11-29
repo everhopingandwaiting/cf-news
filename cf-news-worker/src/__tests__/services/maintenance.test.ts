@@ -91,22 +91,25 @@ describe('archive rolling retention (pruneArchive via maintenance)', () => {
     const d = getDb(env);
     const arch = getArchiveDb(env)!;
 
-    // 主库：3 行 >45 天（供驱逐），1 行新鲜
+    // 用相对日期：pruneArchive 按真实时钟算窗口，写死日期会随时间过期（时间炸弹）
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+    // 主库：3 行 >45 天（供驱逐，但未超归档 120 天），1 行新鲜
     await d.run(sql`
       INSERT INTO news_items (id, source_id, title, url, category, is_deleted, created_at)
       VALUES
-        (1, 1, 'm1', 'https://m1.example', 'tech', 0, '2026-08-01 00:00:00'),
-        (2, 1, 'm2', 'https://m2.example', 'tech', 0, '2026-08-01 00:00:00'),
-        (3, 1, 'm3', 'https://m3.example', 'tech', 0, '2026-08-01 00:00:00'),
+        (1, 1, 'm1', 'https://m1.example', 'tech', 0, ${daysAgo(60)}),
+        (2, 1, 'm2', 'https://m2.example', 'tech', 0, ${daysAgo(60)}),
+        (3, 1, 'm3', 'https://m3.example', 'tech', 0, ${daysAgo(60)}),
         (4, 1, 'fresh', 'https://fresh.example', 'tech', 0, ${new Date().toISOString()})
     `);
     // 归档：2 行 >120 天（带子表 + FTS），1 行 100 天（保留）
     await arch.run(sql`
       INSERT INTO news_items (id, source_id, title, url, category, is_deleted, created_at)
       VALUES
-        (11, 1, 'a-old1', 'https://a11.example', 'tech', 0, '2026-05-01 00:00:00'),
-        (12, 1, 'a-old2', 'https://a12.example', 'tech', 0, '2026-05-02 00:00:00'),
-        (13, 1, 'a-keep', 'https://a13.example', 'tech', 0, '2026-08-01 00:00:00')
+        (11, 1, 'a-old1', 'https://a11.example', 'tech', 0, ${daysAgo(122)}),
+        (12, 1, 'a-old2', 'https://a12.example', 'tech', 0, ${daysAgo(121)}),
+        (13, 1, 'a-keep', 'https://a13.example', 'tech', 0, ${daysAgo(100)})
     `);
     await arch.run(sql`INSERT INTO news_summaries (news_id, summary) VALUES (11, 's11')`);
     await arch.run(sql`INSERT INTO news_fts (rowid, title, description) VALUES (11, 'a-old1', NULL)`);

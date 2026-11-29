@@ -24,6 +24,40 @@ export async function setCache(db: DbClient, key: string, value: string, ttlSeco
     );
 }
 
+/** 读 kv_cache 原始行（不过滤过期）——stale-while-revalidate 需要旧值 */
+async function getCacheRaw(db: DbClient, key: string): Promise<{ value: string; expires: number } | null> {
+    const row = await db.get<{ value: string; expires_at: number }>(
+        sql`SELECT value, expires_at FROM kv_cache WHERE cache_key = ${key}`
+    );
+    return row ? { value: row.value, expires: Number(row.expires_at) } : null;
+}
+
+/*
+ * 重建租约：TTL 到期那一刻同一 key 会被所有 colo × 所有 isolate 同时重算。
+ * 2026-11-29 00:00 归档 COUNT（10 万行/次）并发重算，10 分钟内烧掉 5500 万行读，
+ * 5M/日配额瞬间打穿。租约写入是原子的：抢不到的那方直接吃旧值。
+ * shortcut: 租约只跨 isolate 去重，不保证 exactly-once；stale 上限 7 天，超龄照常重算。
+ */
+const REBUILD_LEASE_SECONDS = 120;
+const MAX_STALE_SECONDS = 7 * 24 * 3600;
+
+async function claimRebuild(db: DbClient, key: string): Promise<boolean> {
+    const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    try {
+        await db.run(
+            sql`INSERT INTO kv_cache (cache_key, value, expires_at) VALUES (${key + ':rebuild'}, ${token}, ${nowSec + REBUILD_LEASE_SECONDS})
+                ON CONFLICT(cache_key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+                WHERE kv_cache.expires_at < ${nowSec}`
+        );
+        return (await getCacheRaw(db, key + ':rebuild'))?.value === token;
+    } catch (e) {
+        // 租约不可用（写配额耗尽等）→ 退化为原行为，不能把只读端点卡死
+        console.error(`remember: rebuild lease skipped (${key}):`, e);
+        return true;
+    }
+}
+
 export async function remember<T>(db: DbClient, key: string, ttlSeconds: number, compute: () => Promise<T>): Promise<T> {
     // 同进程内存层：① 常态省掉一次 kv_cache 往返；② D1 写配额耗尽(kv 写不进)时
     // 兜底——否则缓存永远冷、每个请求都全表 COUNT，把 5M/日读配额几小时内打爆
@@ -40,12 +74,19 @@ export async function remember<T>(db: DbClient, key: string, ttlSeconds: number,
     }
 
     try {
-        const cached = await getCache(db, key);
-        if (cached !== null) {
+        const row = await getCacheRaw(db, key);
+        if (row) {
+            let parsed: T | undefined;
             try {
-                return JSON.parse(cached) as T;
+                parsed = JSON.parse(row.value) as T;
             } catch {
-                // fall through and recompute on parse failure
+                parsed = undefined;
+            }
+            const ageSeconds = Math.floor(now / 1000) - row.expires;
+            if (ageSeconds <= 0 && parsed !== undefined) return parsed;
+            // 已过期：旧值还够新、又抢不到重建租约 → 直接吃旧值（跨 colo 单飞）
+            if (parsed !== undefined && ageSeconds < MAX_STALE_SECONDS && !(await claimRebuild(db, key))) {
+                return parsed;
             }
         }
     } catch (e) {
@@ -54,13 +95,15 @@ export async function remember<T>(db: DbClient, key: string, ttlSeconds: number,
     }
     const value = await compute();
     const payload = JSON.stringify(value);
+    // TTL 抖动 ±10%：避免大量 key 在同一秒过期后一起重算
+    const ttl = Math.max(1, Math.round(ttlSeconds * (0.9 + Math.random() * 0.2)));
     if (memCache.size >= MEM_CACHE_CAP) {
         const oldest = memCache.keys().next();
         if (!oldest.done) memCache.delete(oldest.value);
     }
-    memCache.set(key, { v: payload, exp: now + ttlSeconds * 1000 });
+    memCache.set(key, { v: payload, exp: now + ttl * 1000 });
     try {
-        await setCache(db, key, payload, ttlSeconds);
+        await setCache(db, key, payload, ttl);
     } catch (e) {
         // 缓存写失败（D1 日写配额耗尽/存储触顶等平台错误）绝不能把只读端点打成 500：
         // 本次照常返回计算值，内存层承接后续请求，下次到期重算——2026-09-26
@@ -81,28 +124,44 @@ export const NEWS_ACTIVE_COUNT_KEY = 'news_items_active_count';
 // 进程内缓存（Map 按插入序淘汰，封顶防无界增长）：见 remember() 注释
 const memCache = new Map<string, { v: string; exp: number }>();
 const MEM_CACHE_CAP = 500;
-/** 计数器 TTL：1 小时——由 saveNewsItems 增量维护 + TTL 到期重算，避免长窗口内总数失真 */
-export const NEWS_ACTIVE_COUNT_TTL = 3600;
+/** 计数器 TTL：6 小时——由 saveNewsItems 增量维护 + TTL 到期重算，避免长窗口内总数失真。
+ *  （1 小时 = 24 次全表 COUNT ≈ 100 万行/天，纯粹浪费日读配额） */
+export const NEWS_ACTIVE_COUNT_TTL = 21600;
 
-/** 过滤列表 COUNT 记忆化 TTL：10 分钟——category/source/lang/has_summary 组合键空间有界，
- *  同一组合 10 分钟内全局（跨 colo）只全表 COUNT 一次；total 允许 ≤10 分钟滞后 */
-export const NEWS_FILTERED_COUNT_TTL = 600;
+/** 过滤列表 COUNT 记忆化 TTL：24 小时——category/source/lang/has_summary 组合键空间有界。
+ *  每次 COUNT 需扫全库（主库 4.4 万 + 归档 10 万行 + JOIN news_sources），是 2026-11-27
+ *  D1 日读 5M 配额被打满的主因之一；驱逐每天已把 news_count:% 标记失效，按需重算即可。
+ *  配合 remember 的单飞租约 + TTL 抖动，避免整点全键同时过期引发并发重算风暴。 */
+export const NEWS_FILTERED_COUNT_TTL = 86400;
 /** 分类聚合缓存键：categories/list 的 GROUP BY 结果（固定键，跨 colo 全局去重） */
 export const NEWS_CATEGORIES_KEY = 'news_categories_list';
-/** 分类聚合缓存 TTL：10 分钟——分类计数允许 ≤10 分钟滞后 */
-export const NEWS_CATEGORIES_TTL = 600;
+/** 分类聚合缓存 TTL：6 小时——GROUP BY 全表扫描，与过滤计数同理 */
+export const NEWS_CATEGORIES_TTL = 21600;
 /** 冷热分库归档侧新闻计数键（NEWS_ACTIVE_COUNT_KEY 只计主库热行，两者求和 = 全量） */
 export const NEWS_ARCHIVE_COUNT_KEY = 'news_archive_count';
+/** 归档侧计数 TTL：24 小时——由 evictBatch/pruneArchive 增量维护（+moved / -pruned），
+ *  重算只是漂移自愈，每次要全扫归档 10 万行，且 2026-11-29 00:00 全键同时过期引发过
+ *  并发重算风暴（10 分钟烧掉 5593 万行读，占满当日 5M 配额） */
+export const NEWS_ARCHIVE_COUNT_TTL = 86400;
 
 /**
- * 原子递增缓存值（仅整数语义）。
+ * 原子递增缓存值（整数语义，允许负数递减）。
  * 首次插入时 expires_at=0（视为已过期，getCache/remember 会重算真实值）；
+ * 传入 ttlSeconds 则首次插入即为"已知新鲜"值（增量维护的计数器无需重算兜底）。
  * 命中已有行时只加值、不动 expires_at，保留原 TTL 的自愈窗口。
  */
-export async function incrementCache(db: DbClient, key: string, amount = 1): Promise<void> {
-    if (amount <= 0) return;
+export async function incrementCache(
+    db: DbClient,
+    key: string,
+    amount = 1,
+    ttlSeconds = 0,
+): Promise<void> {
+    if (amount === 0) return;
+    const expires = ttlSeconds > 0 ? Math.floor(Date.now() / 1000) + ttlSeconds : 0;
+    // 递减时 key 可能已被清掉（新库/缓存失效）：INSERT 也要 clamp 到 0，
+    // 否则会写入负数并在 TTL 内一直展示为负的归档总数
     await db.run(
-        sql`INSERT INTO kv_cache (cache_key, value, expires_at) VALUES (${key}, CAST(${String(amount)} AS TEXT), 0)
+        sql`INSERT INTO kv_cache (cache_key, value, expires_at) VALUES (${key}, CAST(${String(Math.max(0, amount))} AS TEXT), ${expires})
             ON CONFLICT(cache_key) DO UPDATE SET value = CAST(MAX(0, CAST(value AS INTEGER) + ${amount}) AS TEXT)`
     );
 }
