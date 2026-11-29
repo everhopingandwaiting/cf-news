@@ -56,6 +56,23 @@ describe('Auth API', () => {
     globalThis.fetch = origFetch;
   });
 
+  it('POST /api/auth/login - tolerates timeout-or-duplicate turnstile token (stale client token)', async () => {
+    // 客户端复用已消费的 token 时 siteverify 返回 timeout-or-duplicate；这与「不带
+    // token」等价，不能让用户看到「验证失败，请重试」。
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(
+      JSON.stringify({ success: false, 'error-codes': ['timeout-or-duplicate'] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )) as typeof fetch;
+    const { status, body } = await request(app, db, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'nobody@test.com', password: 'pass123', turnstileToken: 'used-token' },
+    });
+    globalThis.fetch = origFetch;
+    expect(status).toBe(401);
+    expect(body.error).toBe('邮箱或密码错误');
+  });
+
   it('POST /api/auth/register - rejects duplicate email', async () => {
     await request(app, db, '/api/auth/register', {
       method: 'POST',

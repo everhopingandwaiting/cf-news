@@ -6,6 +6,23 @@ import { users, appConfig } from '../db/schema';
 
 const auth = new Hono<{ Bindings: Bindings }>();
 
+/** Turnstile 是 best-effort：带了 token 就必须校验通过；但 timeout-or-duplicate
+ *  只说明客户端复用了已消费的 token（我们本来就允许不带 token），不该让用户看到
+ *  "验证失败，请重试"。真机器人拿到的是 invalid-input-response。 */
+async function verifyTurnstile(c: any, token?: string): Promise<boolean> {
+    if (!token) return true;
+    const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        method: 'POST',
+        body: `secret=${c.env.TURNSTILE_SECRET}&response=${token}`,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    const outcome = await verify.json<any>();
+    if (outcome.success) return true;
+    const codes: string[] = outcome['error-codes'] || [];
+    console.error('turnstile verify failed:', codes);
+    return codes.length > 0 && codes.every((code: string) => code === 'timeout-or-duplicate');
+}
+
 async function hashPassword(password: string): Promise<string> {
     const encoder = new TextEncoder();
     const data = encoder.encode(password);
@@ -13,14 +30,9 @@ async function hashPassword(password: string): Promise<string> {
     return btoa(String.fromCharCode(...new Uint8Array(hash)));
 }
 
-async function generateJWT(user: User, secret: string): Promise<string> {
+/** 签一个 HS256 token。扫码配对等场景需要自定义 exp，所以与登录共用这一份实现。 */
+export async function signToken(payload: JWTPayload, secret: string): Promise<string> {
     const header = { alg: 'HS256', typ: 'JWT' };
-    const payload: JWTPayload = {
-        sub: user.id,
-        email: user.email,
-        role: user.role || 'user',
-        exp: Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,
-    };
     const encoder = new TextEncoder();
     const headerBase64 = btoa(JSON.stringify(header));
     const payloadBase64 = btoa(JSON.stringify(payload));
@@ -29,6 +41,15 @@ async function generateJWT(user: User, secret: string): Promise<string> {
     const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
     const signatureBase64 = btoa(String.fromCharCode(...new Uint8Array(signature)));
     return `${message}.${signatureBase64}`;
+}
+
+async function generateJWT(user: User, secret: string): Promise<string> {
+    return signToken({
+        sub: user.id,
+        email: user.email,
+        role: user.role || 'user',
+        exp: Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,
+    }, secret);
 }
 
 async function verifyJWT(token: string, secret: string): Promise<JWTPayload | null> {
@@ -57,13 +78,7 @@ auth.post('/register', async (c) => {
     // fails to produce one, and blocking would lock real users out). Login
     // brute-force protection is enforced separately via the fail counter.
     if (turnstileToken) {
-        const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-            method: 'POST',
-            body: `secret=${c.env.TURNSTILE_SECRET}&response=${turnstileToken}`,
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        });
-        const outcome = await verify.json<any>();
-        if (!outcome.success) return c.json({ error: '验证失败，请重试' }, 403);
+        if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: '验证失败，请重试' }, 403);
     }
 
     if (!email || !password) return c.json({ error: '邮箱和密码必填' }, 400);
@@ -103,13 +118,7 @@ auth.post('/login', async (c) => {
     // Best-effort Turnstile (see register): token present => must verify,
     // missing => allowed. Brute force is blocked by the fail counter below.
     if (turnstileToken) {
-        const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-            method: 'POST',
-            body: `secret=${c.env.TURNSTILE_SECRET}&response=${turnstileToken}`,
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        });
-        const outcome = await verify.json<any>();
-        if (!outcome.success) return c.json({ error: '验证失败，请重试' }, 403);
+        if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: '验证失败，请重试' }, 403);
     }
 
     if (!email || !password) return c.json({ error: '邮箱和密码必填' }, 400);

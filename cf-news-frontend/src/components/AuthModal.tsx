@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, type FormEvent } from 'react';
-import { login, register } from '../api/client';
+import { login, register, getConfig } from '../api/client';
 
 interface Props {
   visible: boolean;
@@ -34,7 +34,10 @@ export default function AuthModal({ visible, onClose, onLoginSuccess }: Props) {
   const turnstileRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const turnstileTokenRef = useRef('');
+  const turnstileTokenAtRef = useRef(0);
   const turnstileResolveRef = useRef<((token: string) => void) | null>(null);
+  const challengeRef = useRef<Promise<string> | null>(null);
+  const challengeSeqRef = useRef(0);
 
   // Render Turnstile widget after we have the site key AND the async script is
   // ready. 之前直接 `window.turnstile?.render`：脚本未就绪时静默跳过、永不重试，
@@ -44,7 +47,7 @@ export default function AuthModal({ visible, onClose, onLoginSuccess }: Props) {
     let cancelled = false;
     const setup = async () => {
       const [cfg] = await Promise.all([
-        fetch('/api/config').then(r => r.json()).catch(() => null),
+        getConfig().catch(() => null),
         waitForTurnstileScript(8000),
       ]);
       const ts = (window as any).turnstile;
@@ -54,12 +57,14 @@ export default function AuthModal({ visible, onClose, onLoginSuccess }: Props) {
           sitekey: cfg.turnstileSiteKey,
           callback: (token: string) => {
             turnstileTokenRef.current = token;
+            turnstileTokenAtRef.current = Date.now();
             if (turnstileResolveRef.current) {
               turnstileResolveRef.current(token);
               turnstileResolveRef.current = null;
             }
           },
         }) || null;
+        if (widgetIdRef.current) startChallenge(); // 预热：用户还在输密码时就把 token 拿到
       } catch {
         widgetIdRef.current = null;
       }
@@ -67,6 +72,9 @@ export default function AuthModal({ visible, onClose, onLoginSuccess }: Props) {
     setup();
     return () => {
       cancelled = true;
+      challengeSeqRef.current++; // 作废仍在跑的挑战，别让它的超时回调清掉下一次弹窗的状态
+      challengeRef.current = null;
+      turnstileResolveRef.current = null;
       if (widgetIdRef.current) {
         try { (window as any).turnstile?.remove(widgetIdRef.current); } catch {}
         widgetIdRef.current = null;
@@ -77,27 +85,58 @@ export default function AuthModal({ visible, onClose, onLoginSuccess }: Props) {
 
   if (!visible) return null;
 
-  // The widget is Invisible mode: render() alone produces no token. It only
-  // issues one after execute() (the submit click is the user interaction), so
-  // wait for the callback before proceeding. Guard against a hung widget so the
-  // submit button never spins forever. 返回 '' 表示拿不到 token（脚本被拦截/
-  // widget 未就绪/挑战超时）——按 best-effort 语义交由调用方降级放行，不阻塞登录。
-  async function ensureTurnstileToken(): Promise<string> {
-    if (turnstileTokenRef.current) return turnstileTokenRef.current;
+  // Turnstile token 单次有效且 300s 过期：之前把 render 时拿到的 token 一直复用，
+  // 填密码慢一点或第一次密码输错再点，第二次必然 siteverify 失败 → 用户只看到
+  // "验证失败，请重试"。现在超过 90s 即作废、提交后也清空，每次新 execute 前 reset。
+  // 挑战在弹窗打开时预热（execute 一次），提交只等 3s，拿不到就按 best-effort 放行。
+  const TOKEN_MAX_AGE_MS = 90_000;
+  const SUBMIT_WAIT_MS = 3000;
+
+  function dropTurnstileToken() {
+    turnstileTokenRef.current = '';
+    turnstileTokenAtRef.current = 0;
+  }
+
+  function startChallenge(): Promise<string> {
     const ts = (window as any).turnstile;
-    if (!ts) return ''; // 脚本未加载（弱网/广告拦截）：直接降级，不白等
-    // widget 可能仍在等 /api/config 或脚本，提交时最多再等 3s 就绪
-    const deadline = Date.now() + 3000;
-    while (!widgetIdRef.current && Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 100));
-    }
-    if (!widgetIdRef.current) return '';
-    return new Promise(resolve => {
-      // 挑战网络差时 5s 经常不够（CF APAC 劣化实测），放宽到 12s
-      const timer = setTimeout(() => { turnstileResolveRef.current = null; resolve(''); }, 12000);
-      turnstileResolveRef.current = (token: string) => { clearTimeout(timer); resolve(token); };
-      try { ts.execute(widgetIdRef.current); } catch { clearTimeout(timer); turnstileResolveRef.current = null; resolve(''); }
+    if (!ts || !widgetIdRef.current) return Promise.resolve('');
+    // 上一轮 token 已被 siteverify 消费，必须 reset 才会重新签发
+    try { ts.reset(widgetIdRef.current); } catch {}
+    // seq 保证"上一轮挑战的 15s 超时"不会把这一轮的 resolver/ref 清掉（弹窗关掉再打开
+    // 时旧 timer 仍在跑，否则新挑战的 promise 永远不 resolve，Turnstile 静默失效）
+    const seq = ++challengeSeqRef.current;
+    let settled = false;
+    const pending = new Promise<string>(resolve => {
+      const finish = (token: string) => {
+        settled = true;
+        clearTimeout(timer);
+        if (challengeSeqRef.current === seq) {
+          challengeRef.current = null;
+          turnstileResolveRef.current = null;
+        }
+        resolve(token);
+      };
+      const timer = setTimeout(() => finish(''), 15000);
+      turnstileResolveRef.current = (token: string) => finish(token);
+      try { ts.execute(widgetIdRef.current); } catch { finish(''); }
     });
+    // execute() 同步抛错时 finish 已经跑过，这里再赋值会把已 settle 的 promise 塞回去，
+    // 之后 ensureTurnstileToken 永远复用它、不再发新挑战 → Turnstile 静默失效。
+    if (!settled) challengeRef.current = pending;
+    return pending;
+  }
+
+  async function ensureTurnstileToken(): Promise<string> {
+    if (turnstileTokenRef.current && Date.now() - turnstileTokenAtRef.current < TOKEN_MAX_AGE_MS) {
+      return turnstileTokenRef.current;
+    }
+    dropTurnstileToken();
+    if (!(window as any).turnstile) return ''; // 脚本未加载（弱网/广告拦截）：直接降级，不白等
+    const pending = challengeRef.current ?? startChallenge();
+    return await Promise.race([
+      pending,
+      new Promise<string>(r => setTimeout(() => r(''), SUBMIT_WAIT_MS)),
+    ]);
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -105,6 +144,8 @@ export default function AuthModal({ visible, onClose, onLoginSuccess }: Props) {
     setError('');
     setLoading(true);
     const token = await ensureTurnstileToken();
+    // 校验过就作废（Turnstile token 单次有效），下次提交重新 execute
+    if (token) dropTurnstileToken();
     // Turnstile best-effort（与 auth.ts 登录/注册语义一致）：拿得到 token 就带上、
     // 由后端强校验 siteverify；拿不到不阻塞——验证服务弱网/被拦截时不应锁死用户。
     try {
