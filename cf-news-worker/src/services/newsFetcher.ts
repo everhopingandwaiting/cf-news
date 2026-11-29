@@ -132,7 +132,7 @@ function parseRSSFeed(xml: string): RSSItem[] {
             items.push({
                 title: cleanHTML(title),
                 link,
-                description: description ? cleanHTML(description).substring(0, 2000) : undefined,
+                description: sanitizeDescription(description),
                 content: content ? cleanHTML(content).substring(0, 8000) : undefined,
                 pubDate: pubDate || undefined,
                 image: image || undefined,
@@ -253,6 +253,30 @@ function cleanHTML(html: string): string {
         .trim();
 }
 
+/**
+ * 有些站点把整页导航/版权条塞进 <description>（实测中新网财经：2000 字符的
+ * "即时 时政 财经 … 安徽 | 北京 | 重庆"，2356 行）。中文正文几乎不用空格，
+ * 空格分隔片段 ≥20 段即可判定为导航块，直接丢掉，别让它进摘要和列表。
+ */
+/**
+ * 论坛源（V2EX）的节点标签：[问与答]/[推广]/[二手] 这类没有新闻价值，
+ * 实测占 V2EX 日入库的 ~40%，还挤占 D1 写入与摘要配额。
+ */
+const NOISE_TITLE_TAGS = ['[问与答]', '[推广]', '[二手]', '[求职]', '[生活]', '[酷工作]', '[职场话题]', '[投资]', '[交易]', '[买房]', '[汽车]', '[宠物]'];
+
+export function isNoiseTitle(title: string): boolean {
+    const t = (title || '').trim();
+    return NOISE_TITLE_TAGS.some(tag => t.startsWith(tag));
+}
+
+export function sanitizeDescription(desc: string | undefined): string | undefined {
+    if (!desc) return undefined;
+    const text = cleanHTML(desc);
+    if (!text) return undefined;
+    if (text.split(/\s+/).filter(Boolean).length >= 20) return undefined;
+    return text.substring(0, 2000);
+}
+
 const classifyCache = new Map<string, string>();
 
 async function batchClassifyCategories(
@@ -306,16 +330,34 @@ async function batchClassifyCategories(
     return categories;
 }
 
-async function fetchFeed(env: Bindings, source: NewsSource): Promise<RSSItem[]> {
+/**
+ * 抓取结果。error 为"抓取/解析阶段失败的原因"——以前所有失败都 return []，
+ * processSource 只能记 error: null，和"源确实没有新条目"无法区分。
+ * 只有拿到可用 feed 时 error 才为空（HTTP 非 2xx 但浏览器兜底成功也算成功）。
+ */
+interface FeedFetchResult {
+    items: RSSItem[];
+    error?: string;
+}
+
+function looksLikeFeed(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
+    return /<\?xml|<rss|<feed|<item|<entry/i.test(raw);
+}
+
+async function fetchFeed(env: Bindings, source: NewsSource): Promise<FeedFetchResult> {
     try {
         // Check if a scraper is available for this source (by feed_url or url)
         const scraper = getScraper(source.feed_url);
         if (scraper) {
             console.log(`Scraping ${source.name} via scraper...`);
             const scraped = await scraper(env);
-            return scraped.map(item => ({ title: item.title, link: item.link, description: item.description, pubDate: item.pubDate }));
+            return { items: scraped.map(item => ({ title: item.title, link: item.link, description: item.description, pubDate: item.pubDate })) };
         }
 
+        // 非 2xx 时的失败原因：浏览器兜底成功则丢弃，仍是空内容就带上
+        let failure: string | null = null;
         let raw: string | null = null;
         if (needsBrowser(source.feed_url)) {
             console.log(`Using browser rendering for ${source.name}`);
@@ -329,6 +371,7 @@ async function fetchFeed(env: Bindings, source: NewsSource): Promise<RSSItem[]> 
                     if (rssMatch) raw = rssMatch[0];
                 }
             }
+            if (!raw) failure = 'browser rendering returned no content';
         }
         if (!raw) {
             const response = await fetch(source.feed_url, {
@@ -337,12 +380,13 @@ async function fetchFeed(env: Bindings, source: NewsSource): Promise<RSSItem[]> 
             });
             if (!response.ok) {
                 console.error(`Failed to fetch ${source.name}: ${response.status}`);
+                failure = `HTTP ${response.status}`;
                 const body = await response.text().catch(() => '');
                 if (body.length > 0 && !/<\?xml|<rss|<feed/i.test(body) && !body.trim().startsWith('{')) {
                     console.log(`Retrying ${source.name} via browser rendering (HTTP ${response.status})...`);
-                    raw = await fetchWithBrowser(env, source.feed_url);
+                    const browserRaw = await fetchWithBrowser(env, source.feed_url);
+                    if (browserRaw && looksLikeFeed(browserRaw)) raw = browserRaw;
                 }
-                if (!raw) return [];
             } else {
                 const contentType = response.headers.get('content-type') || '';
                 raw = await response.text();
@@ -356,15 +400,21 @@ async function fetchFeed(env: Bindings, source: NewsSource): Promise<RSSItem[]> 
                 } else if (raw.length > 0) {
                     console.log(`Direct fetch returned HTML/non-feed (${contentType}) for ${source.name}, retrying via browser...`);
                     const browserRaw = await fetchWithBrowser(env, source.feed_url);
-                    if (browserRaw && (/<\?xml|<rss|<feed/i.test(browserRaw) || browserRaw.trim().startsWith('{'))) raw = browserRaw;
+                    if (browserRaw && looksLikeFeed(browserRaw)) raw = browserRaw;
+                    else failure = `non-feed response (content-type ${contentType || 'unknown'})`;
                 }
             }
         }
-        if (!raw) return [];
-        return parseFeedContent(raw);
+        if (!raw) return { items: [], error: failure ?? 'empty response' };
+        const items = parseFeedContent(raw);
+        // 非 feed（HTML 登陆页/反爬页）会被解析成 0 条——必须记成错误而不是"源没更新"
+        if (items.length === 0 && !looksLikeFeed(raw)) {
+            return { items, error: failure ? `${failure}, unparseable content` : 'response is not a feed' };
+        }
+        return { items };
     } catch (error) {
         console.error(`Error fetching ${source.name}:`, error);
-        return [];
+        return { items: [], error: describeError(error) };
     }
 }
 
@@ -399,25 +449,29 @@ async function saveNewsItems(
             // 不进日报、时间线、趋势——统一用抓取时刻兜底。重抓已有行时不覆盖原值
             // （见下方 ON CONFLICT），避免老文章被"顶"到今天。
             const publishedAt = normalizePublishedAt(item.pubDate, source) ?? new Date().toISOString();
-
-            const result = await db.run(sql`
+            // RETURNING 一次往返拿回 id + created_at：DO UPDATE 分支不改 created_at，
+            // 因此 created_at 与本次写入值相同才是真正的新插入（last_row_id 在 upsert
+            // 下恒 > 0，会把老文章重抓也算成新增）
+            const createdAt = new Date().toISOString();
+            const rows = await db.all<{ id: number; created_at: string }>(sql`
                 INSERT INTO news_items 
                 (source_id, title, url, description, content, image_url, category, published_at, created_at)
-                VALUES (${source.id}, ${item.title}, ${item.link}, ${item.description || null}, ${item.content || null}, ${item.image || null}, ${category}, ${publishedAt}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                VALUES (${source.id}, ${item.title}, ${item.link}, ${item.description || null}, ${item.content || null}, ${item.image || null}, ${category}, ${publishedAt}, ${createdAt})
                 ON CONFLICT(url) DO UPDATE SET
                     title = excluded.title, description = excluded.description,
                     content = excluded.content, category = excluded.category,
                     -- 保留已有发布时间（老文章不会被抓取时刻顶到最新），仅当原行为空时补上
                     published_at = COALESCE(news_items.published_at, excluded.published_at),
                     image_url = COALESCE(excluded.image_url, news_items.image_url)
+                RETURNING id, created_at
             `);
+            const row = rows[0];
 
-            const row = await db.get<{ id: number }>(sql`SELECT id FROM news_items WHERE url = ${item.link}`);
-
-            const isNew = result.meta.last_row_id > 0;
+            const isNew = !!row && row.created_at === createdAt;
             if (isNew) savedCount++;
 
-            if (row && row.id > 0) {
+            // 后续索引/上传只对新行做：老行早已建过 FTS/去重向量/AI Search
+            if (row && row.id > 0 && isNew) {
                 newItems.push({ id: row.id, title: item.title, description: item.description, content: item.content, url: item.link });
                 if (!item.image) {
                     imageLessItems.push({ id: row.id, title: item.title, category });
@@ -472,12 +526,14 @@ async function processSource(env: Bindings, source: NewsSource, skipSummary: boo
     const db = getDb(env);
     try {
         console.log(`Fetching ${source.name}...`);
-        const items = await fetchFeed(env, source);
+        const { items: rawItems, error: feedError } = await fetchFeed(env, source);
+        const items = rawItems.filter(it => !isNoiseTitle(it.title));
         const fetchMs = Date.now() - t0;
         console.log(`[${fetchMs}ms] Got ${items.length} items from ${source.name}`);
 
         const categories = await batchClassifyCategories(env, source, items);
         const stats = await saveNewsItems(env, source, items, categories, skipSummary);
+        if (feedError) stats.error = feedError;
         console.log(
             `[${Date.now() - t0}ms] Saved ${stats.saved}/${stats.items} from ${source.name}`
             + ` (dedup=${stats.skippedDedup}, archived=${stats.skippedArchived}, failed=${stats.failed})`,

@@ -21,7 +21,7 @@ import { verifyJWT } from './routes/auth';
 import { handleNewsQueue } from './services/queueConsumer';
 import { refreshTrendingTopics } from './services/trending';
 import { checkRadarPush } from './services/radarPush';
-import { generatePendingSummaries } from './services/summarizer';
+import { generatePendingSummaries, warmPerspectives } from './services/summarizer';
 import { refreshModelCatalog } from './services/modelRefresher';
 import { runRetention } from './services/retention';
 import { evictBatch, describeError } from './services/archive';
@@ -292,9 +292,13 @@ export default {
             ctx.waitUntil(fetchNews(env, true));
         } else if (event.cron === '*/15 * * * *') {
             console.log('Trending cron fired, refreshing topics...');
-            ctx.waitUntil(refreshTrendingTopics(env));
+            // 落快照：LLM 失败/无命中也要留下证据，否则断更无从判断（2026-11-19 事故）
+            ctx.waitUntil(refreshTrendingTopics(env).then(r =>
+                recordCronSnapshot(env, 'trending:last', r).catch(() => {})));
             // 新闻雷达关键词命中检查 → 触发 Web Push 通知
             ctx.waitUntil(checkRadarPush(env));
+            // 观点光谱预热：每轮 1 篇、每日上限 30（失败不重试）
+            ctx.waitUntil(warmPerspectives(env).catch(() => {}));
         } else if (event.cron === '0 8 * * *') {
             // Retention 复用每日 digest 触发器：Workers Free 每账号限 5 个 cron
             // triggers（fetch/summary/trending/digest/model-sync 已占满），无法注册

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { fetchSourceNews, normalizePublishedAt, readFetchStats } from '../../services/newsFetcher';
+import { fetchSourceNews, normalizePublishedAt, readFetchStats, sanitizeDescription, isNoiseTitle } from '../../services/newsFetcher';
 import { getScraper } from '../../services/scraper';
 import { needsBrowser } from '../../services/browserFetcher';
 import { buildTestApp, MOCK_ENV } from '../helpers';
@@ -169,6 +169,37 @@ describe('newsFetcher ingestion telemetry', () => {
 
         const stats = await readFetchStats(env, 103);
         expect(stats).toMatchObject({ items: 0, saved: 0, failed: 0 });
+        // 静默失败修复：非 feed 响应必须留下原因，不能看起来"源没更新"
+        expect(stats?.error).toBeTruthy();
+    });
+
+    it('records the failure reason when fetch throws', async () => {
+        await db.seed('news_sources', [
+            { id: 106, name: 'BoomSrc', feed_url: 'https://boom.test/feed', category: 'news', language: 'en' },
+        ]);
+        vi.stubGlobal('fetch', async () => { throw new Error('connect timeout'); });
+
+        const saved = await fetchSourceNews(env, 106);
+        expect(saved).toBe(0);
+
+        const stats = await readFetchStats(env, 106);
+        expect(stats?.error).toContain('connect timeout');
+    });
+
+    it('records the HTTP status when the feed returns 429', async () => {
+        await db.seed('news_sources', [
+            { id: 107, name: 'RateLimited', feed_url: 'https://429.test/feed', category: 'news', language: 'en' },
+        ]);
+        vi.stubGlobal('fetch', async () => new Response('too many requests', {
+            status: 429,
+            headers: { 'Content-Type': 'text/plain' },
+        }));
+
+        const saved = await fetchSourceNews(env, 107);
+        expect(saved).toBe(0);
+
+        const stats = await readFetchStats(env, 107);
+        expect(stats?.error).toContain('429');
     });
 
     it('ingests via the RSS bridge even when the site url matches a scraper', async () => {
@@ -204,5 +235,35 @@ describe('newsFetcher ingestion telemetry', () => {
 
         const row = await db.prepare('SELECT published_at FROM news_items WHERE url = ?').bind('https://refetch.test/a').first() as { published_at: string };
         expect(row.published_at).toBe('2026-01-02T03:04:05.000Z');
+    });
+});
+
+describe('sanitizeDescription', () => {
+    it('drops site navigation blobs', () => {
+        const nav = '即时 时政 财经 同心 东西问 国际 社会 理论·评论 中国侨网 大湾区 文娱 体育 教育 法治 健康 生活 宗教 一带一路 创意 直播 视频 图片 专栏 各地 安徽 | 北京 | 重庆';
+        expect(sanitizeDescription(nav)).toBeUndefined();
+    });
+
+    it('keeps normal chinese paragraphs', () => {
+        const text = '中新网北京11月27日电 (记者 陈杭)北京市十六届人大常委会第二十七次会议27日表决通过《北京市民营经济促进条例》。';
+        expect(sanitizeDescription(text)).toBe(text);
+    });
+
+    it('returns undefined for empty input', () => {
+        expect(sanitizeDescription('')).toBeUndefined();
+        expect(sanitizeDescription(undefined)).toBeUndefined();
+    });
+});
+
+describe('isNoiseTitle', () => {
+    it('drops forum chatter nodes', () => {
+        expect(isNoiseTitle('[问与答] 有大哥知道壁挂炉风压开关吗')).toBe(true);
+        expect(isNoiseTitle('[推广] 学生发来课件截图')).toBe(true);
+        expect(isNoiseTitle('[二手] 出个显示器')).toBe(true);
+    });
+
+    it('keeps news-like titles', () => {
+        expect(isNoiseTitle('[Claude] 进来说说哪些任务是你非交给 Claude 不可的')).toBe(false);
+        expect(isNoiseTitle('央行发布存款利率新规')).toBe(false);
     });
 });

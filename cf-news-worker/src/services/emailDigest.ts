@@ -65,7 +65,7 @@ export async function sendDailyDigest(env: Bindings): Promise<{ sent: number; fa
         SELECT n.id, n.title, n.description, n.content, n.category, s.name as source_name
         FROM news_items n
         LEFT JOIN news_sources s ON n.source_id = s.id
-        WHERE n.created_at > datetime('now', '-24 hours')
+        WHERE n.created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now', '-24 hours')
         AND n.is_deleted = 0
         ORDER BY n.created_at DESC
         LIMIT 20

@@ -3,6 +3,42 @@ import { eq, sql, desc, and, like, gte } from 'drizzle-orm';
 import { getDb } from '../db';
 import { newsItems, trendingTopics, newsSources } from '../db/schema';
 import { loadStopWords } from './stopWordsCache';
+import { callAI } from './aiProvider';
+
+/**
+ * 无 LLM 时的兜底：按标题里的 ASCII 词 + 中文 2-3 字片段计数。
+ * 2026-11-19 起趋势断更的教训——LLM 失败不能让整轮聚合不落库。
+ */
+export function frequencyKeywords(titles: string[], stopSet: Set<string>, limit = 15): string[] {
+    const freq = new Map<string, number>();
+    const bump = (k: string) => {
+        if (k.length < 2 || stopSet.has(k)) return;
+        freq.set(k, (freq.get(k) ?? 0) + 1);
+    };
+    for (const title of titles) {
+        for (const w of normalizeKeyword(title).split('_')) {
+            if (/^[a-z0-9]{3,}$/.test(w)) bump(w);
+        }
+        const zh = title.replace(/[^\u4e00-\u9fff]+/g, ' ');
+        for (const run of zh.split(' ')) {
+            if (!run) continue;
+            for (let n = 2; n <= 4; n++) {
+                for (let i = 0; i + n <= run.length; i++) bump(run.slice(i, i + n));
+            }
+        }
+    }
+    const ranked = [...freq.entries()]
+        .filter(([, c]) => c >= 2)
+        .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
+    // 去掉被更长候选包含的片段（"量子"/"计算" 让位给 "量子计算"）
+    const kept: string[] = [];
+    for (const [k] of ranked) {
+        if (kept.some(longer => longer.includes(k))) continue;
+        kept.push(k);
+        if (kept.length >= limit) break;
+    }
+    return kept;
+}
 
 // Asia/Shanghai hour bucket string "YYYY-MM-DD HH:00:00". trending_topics.date_hour
 // is stored in Shanghai time so the 24h window aligns with the user's local day.
@@ -40,7 +76,7 @@ export async function refreshTrendingTopics(env: Bindings): Promise<{ status: st
         }).from(newsItems)
             .where(and(
                 eq(newsItems.is_deleted, 0),
-                sql`created_at > datetime('now', '-1 day')`
+                sql`created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now', '-1 day')`
             ))
             .orderBy(desc(newsItems.created_at))
             .limit(60)
@@ -67,48 +103,40 @@ export async function refreshTrendingTopics(env: Bindings): Promise<{ status: st
 新闻标题：
 ${titles.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
 
-        const resp = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
-            messages: [
-                { role: 'system', content: '你是一个新闻热点分析师。只返回JSON。' },
-                { role: 'user', content: prompt },
-            ],
-            max_tokens: 4096,
-        });
-        const textRaw = (resp as any).response ?? (resp as any).choices?.[0]?.message?.content ?? '';
-        const text = typeof textRaw === 'string' ? textRaw : JSON.stringify(textRaw);
-        const jsonMatch = text.match(/\[[\s\S]*\]/);
-        if (!jsonMatch) {
-            return { status: 'no_json', detail: { rawLen: text.length, rawHead: text.slice(0, 200), rawTail: text.slice(-200) } };
-        }
-
-        let raw: unknown;
-        try { raw = JSON.parse(jsonMatch[0]); } catch (e) {
-            return { status: 'json_parse_failed', detail: { match: jsonMatch[0].slice(0, 200) } };
-        }
-        if (!Array.isArray(raw)) {
-            return { status: 'not_array', detail: { type: typeof raw } };
-        }
-
-        const seen = new Set<string>();
-        const keywords: string[] = [];
-        for (const item of raw) {
-            if (!item || typeof (item as any).keyword !== 'string') continue;
-            const norm = normalizeKeyword((item as any).keyword);
-            if (norm.length < 2) continue;
-            if (stopSet.has(norm)) continue;
-            if (seen.has(norm)) continue;
-            seen.add(norm);
-            keywords.push(norm);
+        const llmText = await callAI(env, prompt, { max_tokens: 4096, system_prompt: '你是一个新闻热点分析师。只返回JSON。' });
+        let keywords: string[] = [];
+        let usedFallback = false;
+        if (llmText) {
+            const jsonMatch = llmText.match(/\[[\s\S]*\]/);
+            let raw: unknown = null;
+            if (jsonMatch) {
+                try { raw = JSON.parse(jsonMatch[0]); } catch { raw = null; }
+            }
+            if (Array.isArray(raw)) {
+                const seen = new Set<string>();
+                for (const item of raw) {
+                    if (!item || typeof (item as any).keyword !== 'string') continue;
+                    const norm = normalizeKeyword((item as any).keyword);
+                    if (norm.length < 2 || stopSet.has(norm) || seen.has(norm)) continue;
+                    seen.add(norm);
+                    keywords.push(norm);
+                }
+            }
         }
         if (keywords.length === 0) {
-            return { status: 'no_valid_keywords', detail: { llmCount: raw.length, sampleKeywords: raw.slice(0, 3), stopSetSize: stopSet.size } };
+            keywords = frequencyKeywords(titles, stopSet);
+            usedFallback = true;
+        }
+        if (keywords.length === 0) {
+            return { status: 'no_valid_keywords', detail: { fallback: usedFallback, titles: titles.length } };
         }
 
-        // Use raw SQL for batch counting with LIKE
+        // created_at 是 ISO 字符串，与 space 格式的 datetime() 直接比较时 'T' > ' '，
+        // 会让窗口永不命中（2026-11-19 趋势断更的根因）——两侧都用 strftime 生成 ISO。
         const countQueries = keywords.map(kw => env.DB.prepare(
             `SELECT COUNT(*) as c FROM news_items
-             WHERE created_at > datetime('now', '+7 hours')
-               AND created_at < datetime('now', '+8 hours')
+             WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-1 hour')
+               AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now', '+1 minute')
                AND (title LIKE ? OR description LIKE ?)`
         ).bind(`%${kw}%`, `%${kw}%`));
         const countResults = await env.DB.batch(countQueries);
@@ -117,14 +145,17 @@ ${titles.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
             .filter(t => t.count > 0)
             .slice(0, 20);
         if (valid.length === 0) {
-            return { status: 'no_articles_matched', detail: { llmKeywords: keywords, countResults: countResults.slice(0, 3) } };
+            return { status: 'no_articles_matched', detail: { llmKeywords: keywords, fallback: usedFallback } };
         }
 
-        const dateHour = shanghaiHourString();
-        await db.run(sql`DELETE FROM trending_topics WHERE date_hour = ${dateHour}`);
-        for (const t of valid) {
-            await db.run(sql`INSERT INTO trending_topics (keyword, date_hour, count) VALUES (${t.keyword}, ${dateHour}, ${t.count})`);
-        }
+        const dateHour = shanghaiCutoff(0);
+        // 一个 batch 完成"先删后插"：以前 DELETE + ≤20 条 INSERT 是串行往返，
+        // 中途失败还会留下半新半旧的热点列表
+        await env.DB.batch([
+            env.DB.prepare('DELETE FROM trending_topics WHERE date_hour = ?').bind(dateHour),
+            ...valid.map(t => env.DB.prepare('INSERT INTO trending_topics (keyword, date_hour, count) VALUES (?, ?, ?)')
+                .bind(t.keyword, dateHour, t.count)),
+        ]);
         return { status: 'ok', detail: { dateHour, keywordsWritten: valid.length, sample: valid.slice(0, 5) } };
     } catch (e: any) {
         return { status: 'exception', detail: { message: e?.message || String(e), stack: e?.stack?.split('\n').slice(0, 3).join('\n') } };

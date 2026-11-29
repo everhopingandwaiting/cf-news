@@ -44,7 +44,7 @@ async function findRecentNewsIds(
         FROM news_items n
         WHERE n.is_deleted = 0
           ${afterId !== null ? sql`AND n.id > ${afterId}` : sql``}
-          AND n.created_at >= datetime('now', '-' || ${PUSH_WINDOW_HOURS} || ' hours')
+          AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${PUSH_WINDOW_HOURS} || ' hours')
           AND (n.title LIKE ${'%' + escaped + '%'} ESCAPE '\\' OR n.description LIKE ${'%' + escaped + '%'} ESCAPE '\\')
         ORDER BY n.id DESC
         LIMIT 50

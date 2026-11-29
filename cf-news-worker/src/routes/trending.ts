@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { Bindings } from '../types';
 import { shanghaiCutoff } from '../services/trending';
+import { escapeLike } from '../services/escapeLike';
+import { edgeGet, edgePut } from '../services/edgeCache';
 import { fetchInternetServiceRanking } from '../services/radar';
 import { callAI } from '../services/aiProvider';
 import { generatePerspectives } from '../services/summarizer';
@@ -18,7 +20,7 @@ interface ThemeKeyword {
 }
 
 function escapeThemeLike(value: string): string {
-    return value.replace(/_/g, ' ').replace(/[%_\\]/g, '\\$&');
+    return escapeLike(value.replace(/_/g, ' '));
 }
 
 function normalizeThemeKeyword(keyword: string): string {
@@ -58,10 +60,7 @@ function buildThemeClusters(keywords: ThemeKeyword[]) {
 // GET /trending/topics — Time series of trending topics (from AI-populated table)
 trending.get('/trending/topics', async (c) => {
     // 边缘缓存 180s：热门话题时间序列（全站共享读）；key 含 cacheVer，新文章入库即失效
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cache = caches.default;
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const hours = parseInt(c.req.query('hours') || '', 10);
@@ -92,7 +91,7 @@ trending.get('/trending/topics', async (c) => {
             .sort((a, b) => b.total - a.total).slice(0, 20);
         const response = c.json({ topics: sorted });
         response.headers.set('Cache-Control', 'public, max-age=180, s-maxage=180');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('trending/topics error:', error);
@@ -103,10 +102,7 @@ trending.get('/trending/topics', async (c) => {
 // GET /trending — Aggregate trending_topics with exponential time decay
 trending.get('/trending', async (c) => {
     // 边缘缓存 180s：热门榜全站共享读；key 含 cacheVer，新文章入库即失效
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cache = caches.default;
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const hours = parseInt(c.req.query('hours') || '24', 10);
@@ -147,23 +143,23 @@ trending.get('/trending', async (c) => {
         const topKeywords = sorted.slice(0, 15).map(([w]) => w);
         const sourceResults = new Map<string, { name: string; count: number }[]>();
         if (topKeywords.length > 0) {
-            const stmts = topKeywords.map(kw => {
-                const escaped = kw.replace(/[%_]/g, '=$&');
-                return db.all<{ name: string; count: number }>(sql`
-                    SELECT ns.name, COUNT(*) as count
-                    FROM news_items ni
-                    JOIN news_sources ns ON ni.source_id = ns.id
-                    WHERE ni.created_at >= datetime('now', '-' || ${hours} || ' hours')
-                      AND (ni.title LIKE ${'%' + escaped + '%'} ESCAPE '=' OR ni.description LIKE ${'%' + escaped + '%'} ESCAPE '=')
-                    GROUP BY ns.name
-                    ORDER BY count DESC
-                    LIMIT 3
-                `);
-            });
+            // 一次 DB.batch 替代 15 个独立往返（每条仍是"该关键词前 3 个来源"原语义）
             try {
-                const batchResults = await Promise.all(stmts);
+                const batchResults = await c.env.DB.batch(topKeywords.map(kw => {
+                    const like = `%${escapeLike(kw)}%`;
+                    return c.env.DB.prepare(`
+                        SELECT ns.name, COUNT(*) as count
+                        FROM news_items ni
+                        JOIN news_sources ns ON ni.source_id = ns.id
+                        WHERE ni.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ? || ' hours')
+                          AND (ni.title LIKE ? ESCAPE '\\' OR ni.description LIKE ? ESCAPE '\\')
+                        GROUP BY ns.name
+                        ORDER BY count DESC
+                        LIMIT 3
+                    `).bind(hours, like, like);
+                }));
                 topKeywords.forEach((kw, i) => {
-                    const sources = (batchResults[i] || []) as { name: string; count: number }[];
+                    const sources = (batchResults[i]?.results ?? []) as { name: string; count: number }[];
                     sourceResults.set(kw, sources);
                 });
             } catch (e) {
@@ -224,7 +220,7 @@ trending.get('/trending', async (c) => {
         }
         const response = c.json({ trending: trendingData, dropped });
         response.headers.set('Cache-Control', 'public, max-age=180, s-maxage=180');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('trending error:', error);
@@ -235,10 +231,7 @@ trending.get('/trending', async (c) => {
 // GET /trending/themes — Topic clusters with representative news
 trending.get('/trending/themes', async (c) => {
     // 边缘缓存 300s：主题簇窗口聚合 + 代表文章关键词 LIKE 查询
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cache = caches.default;
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const hours = parseThemeHours(c.req.query('hours'));
@@ -275,16 +268,15 @@ trending.get('/trending/themes', async (c) => {
             .slice(0, 30);
 
         const clusters = buildThemeClusters(keywordStats).slice(0, 8);
-        const themes = [];
 
-        for (const cluster of clusters) {
-            const topKeywords = cluster.keywords.slice(0, 4).map(k => k.keyword);
-            const likeConditions = topKeywords.map(kw => {
-                const escaped = escapeThemeLike(kw);
-                return sql`(n.title LIKE ${'%' + escaped + '%'} ESCAPE '\\' OR n.description LIKE ${'%' + escaped + '%'} ESCAPE '\\')`;
+        // 每个簇一条查询，但装进一个 DB.batch 只走一次往返（仍是"每簇最新 5 条"原语义）
+        const articleStmts = clusters.map(cluster => {
+            const matchSql = cluster.keywords.slice(0, 4).map(() => `(n.title LIKE ? ESCAPE '\\' OR n.description LIKE ? ESCAPE '\\')`).join(' OR ');
+            const binds = cluster.keywords.slice(0, 4).flatMap(k => {
+                const like = `%${escapeThemeLike(k.keyword)}%`;
+                return [like, like];
             });
-            const matchCondition = sql.join(likeConditions, sql` OR `);
-            const articles = await db.all<any>(sql`
+            return c.env.DB.prepare(`
                 SELECT n.id, n.source_id, n.title, n.url, n.description, n.image_url, n.category,
                        n.published_at, n.created_at, s.name as source_name, s.language as source_lang,
                        ns.summary as ai_summary, nt.take as ai_take
@@ -293,15 +285,21 @@ trending.get('/trending/themes', async (c) => {
                 LEFT JOIN news_summaries ns ON ns.news_id = n.id
                 LEFT JOIN news_ai_take nt ON nt.news_id = n.id
                 WHERE n.is_deleted = 0
-                  AND n.created_at >= datetime('now', '-' || ${hours} || ' hours')
-                  AND (${matchCondition})
+                  AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ? || ' hours')
+                  AND (${matchSql})
                 ORDER BY COALESCE(n.published_at, n.created_at) DESC
                 LIMIT 5
-            `);
+            `).bind(hours, ...binds);
+        });
+        const articleResults = articleStmts.length === 0 ? [] : await c.env.DB.batch(articleStmts);
+
+        const themes = clusters.map((cluster, clusterIdx) => {
+            const topKeywords = cluster.keywords.slice(0, 4).map(k => k.keyword);
+            const articles = (articleResults[clusterIdx]?.results ?? []) as any[];
             const changePct = cluster.previous > 0
                 ? Math.round(((cluster.latest - cluster.previous) / cluster.previous) * 100)
                 : (cluster.latest > 0 ? 100 : 0);
-            themes.push({
+            return {
                 label: cluster.label,
                 total: cluster.total,
                 latest: cluster.latest,
@@ -310,12 +308,12 @@ trending.get('/trending/themes', async (c) => {
                 status: changePct >= 50 ? 'rising' : changePct <= -30 ? 'falling' : 'steady',
                 keywords: topKeywords,
                 articles,
-            });
-        }
+            };
+        });
 
         const response = c.json({ themes });
         response.headers.set('Cache-Control', 'public, max-age=300, s-maxage=300');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('trending/themes error:', error);
@@ -326,10 +324,7 @@ trending.get('/trending/themes', async (c) => {
 // GET /trending/categories — Category distribution of trending keywords
 trending.get('/trending/categories', async (c) => {
     // 边缘缓存 300s：全部窗口关键词 OR LIKE + GROUP BY（关键词多时窗口全扫）
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cache = caches.default;
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const hours = parseInt(c.req.query('hours') || '24', 10);
@@ -344,15 +339,15 @@ trending.get('/trending/categories', async (c) => {
 
         // Build dynamic OR of LIKE conditions with ESCAPE
         const likeConditions: SQL[] = kwRows.map(({ keyword }) => {
-            const escaped = keyword.replace(/[%_]/g, '=$&');
-            return sql`(ni.title LIKE ${'%' + escaped + '%'} ESCAPE '=' OR ni.description LIKE ${'%' + escaped + '%'} ESCAPE '=')`;
+            const escaped = escapeLike(keyword);
+            return sql`(ni.title LIKE ${'%' + escaped + '%'} ESCAPE '\\' OR ni.description LIKE ${'%' + escaped + '%'} ESCAPE '\\')`;
         });
         const fullCondition = sql.join(likeConditions, sql` OR `);
 
         const catRows = await db.all<{ category: string; count: number }>(sql`
             SELECT ni.category, COUNT(*) as count
             FROM news_items ni
-            WHERE ni.created_at >= datetime('now', '-' || ${hours} || ' hours')
+            WHERE ni.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')
               AND ni.is_deleted = 0
               AND (${fullCondition})
             GROUP BY ni.category
@@ -365,7 +360,7 @@ trending.get('/trending/categories', async (c) => {
         }));
         const response = c.json({ categories, total });
         response.headers.set('Cache-Control', 'public, max-age=300, s-maxage=300');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (error) {
         console.error('trending/categories error:', error);
@@ -411,10 +406,7 @@ trending.get('/trending/compare', async (c) => {
 // GET /trending/hourly — 每小时来源和分类分布
 trending.get('/trending/hourly', async (c) => {
     // 边缘缓存 300s：24h 窗口两个 GROUP BY（source × hour + category × hour）
-    const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-    const cache = caches.default;
-    const cacheKey = new Request(c.req.url + '&_cv=' + cacheVer, { headers: { 'Accept': 'application/json' } });
-    const cached = await cache.match(cacheKey);
+    const { key: cacheKey, cached } = await edgeGet(c);
     if (cached) return cached;
 
     const hours = parseInt(c.req.query('hours') || '24');
@@ -425,21 +417,21 @@ trending.get('/trending/hourly', async (c) => {
                 SELECT substr(ni.created_at,1,13) as hour, ni.source_id, s.name as source_name, COUNT(*) as count
                 FROM news_items ni
                 LEFT JOIN news_sources s ON ni.source_id = s.id
-                WHERE ni.is_deleted = 0 AND ni.created_at > datetime('now', '-' || ${hours} || ' hours')
+                WHERE ni.is_deleted = 0 AND ni.created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')
                 GROUP BY hour, ni.source_id
                 ORDER BY hour, count DESC
             `),
             db.all<{ hour: string; category: string; count: number }>(sql`
                 SELECT substr(created_at,1,13) as hour, category, COUNT(*) as count
                 FROM news_items
-                WHERE is_deleted = 0 AND created_at > datetime('now', '-' || ${hours} || ' hours')
+                WHERE is_deleted = 0 AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')
                 GROUP BY hour, category
                 ORDER BY hour, category
             `),
         ]);
         const response = c.json({ sources: sourceRows, categories: catRows });
         response.headers.set('Cache-Control', 'public, max-age=300, s-maxage=300');
-        c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+        edgePut(c, cacheKey, response);
         return response;
     } catch (e: any) {
         console.error('Hourly stats error:', e);
@@ -519,9 +511,12 @@ trending.get('/trending/overview', async (c) => {
             generated_at: now,
         };
 
-        // 仅缓存成功的 AI 结果（TTL 1800 秒 = 30 分钟）
-        if (c.env.KV && result.overview) {
-            c.env.KV.put(cacheKey, JSON.stringify(result), { expirationTtl: 1800 }).catch(() => {});
+        // 失败也缓存（短 TTL）：否则每次打开面板都重跑整条 AI 链（实测 8s，
+        // 且失败的重试本身会加重上游限流）
+        if (c.env.KV) {
+            try {
+                await c.env.KV.put(cacheKey, JSON.stringify(result), { expirationTtl: result.overview ? 1800 : 600 });
+            } catch { /* 缓存失败不影响响应 */ }
         }
         return c.json(result);
     } catch (e) {
@@ -554,7 +549,7 @@ trending.get('/trending/theme-perspectives', async (c) => {
                         SELECT n.id, s.name as source_name, n.title
                         FROM news_items n LEFT JOIN news_sources s ON n.source_id = s.id
                         WHERE n.id IN (${sql.raw(matchedIds.join(','))}) AND n.is_deleted = 0
-                          AND n.created_at >= datetime('now', '-' || ${hours} || ' hours')
+                          AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')
                         ORDER BY COALESCE(n.published_at, n.created_at) DESC
                         LIMIT 5
                     `);
@@ -572,8 +567,8 @@ trending.get('/trending/theme-perspectives', async (c) => {
                 SELECT n.id, s.name as source_name, n.title
                 FROM news_items n LEFT JOIN news_sources s ON n.source_id = s.id
                 WHERE n.is_deleted = 0
-                  AND n.created_at >= datetime('now', '-' || ${hours} || ' hours')
-                  AND (n.title LIKE ${'%' + escaped + '%'} ESCAPE '=' OR n.description LIKE ${'%' + escaped + '%'} ESCAPE '=')
+                  AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${hours} || ' hours')
+                  AND (n.title LIKE ${'%' + escaped + '%'} ESCAPE '\\' OR n.description LIKE ${'%' + escaped + '%'} ESCAPE '\\')
                 ORDER BY COALESCE(n.published_at, n.created_at) DESC
                 LIMIT 5
             `);

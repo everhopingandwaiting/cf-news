@@ -10,10 +10,14 @@ export async function handleScreenshot(request: Request, env: Bindings): Promise
     if (!ssUrl) return null;
 
     try {
-        const resp = await env.BROWSER.fetch('https://browser-rendering.cloudflare.com/chrome-screenshot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: ssUrl, viewport: { width: 1280, height: 720 } }),
+        // 旧的 chrome-screenshot REST 路径已下线（返回 404），改走 quickAction
+        const browser = env.BROWSER as unknown as {
+            quickAction?: (action: string, opts: unknown) => Promise<Response>;
+        };
+        if (!browser.quickAction) return new Response('Browser Rendering 不可用', { status: 502 });
+        const resp = await browser.quickAction('screenshot', {
+            url: ssUrl,
+            viewport: { width: 1280, height: 720 },
         });
         if (!resp.ok) return new Response(await resp.text() || 'Failed', { status: 502 });
         return new Response(resp.body, {

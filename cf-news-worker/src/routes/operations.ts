@@ -98,7 +98,7 @@ operations.post('/summarize', async (c) => {
                     isNull(newsSummaries.id),
                     sql`LENGTH(COALESCE(${newsItems.title}, '') || '. ' || substr(COALESCE(${newsItems.content}, ${newsItems.description}, ''), 1, 1500)) >= 60`,
                     // 只处理近 7 天积压：30 天前的旧闻会被清理任务删除，不值得花 AI 额度
-                    sql`${newsItems.created_at} >= datetime('now', '-7 days')`
+                    sql`${newsItems.created_at} >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-7 days')`
                 ))
                 // 入口上限对齐 LARGE_BATCH_MAX=40：zen 可用时一次调用即处理完，
                 // 全链失败时 large→small 级联也保持在 Worker 50-subrequest 预算内。
@@ -329,7 +329,7 @@ operations.post('/illustrate-stock', async (c) => {
             category: newsItems.category, image_url: newsItems.image_url,
         })
             .from(newsItems)
-            .where(sql`${newsItems.is_deleted} = 0 AND ${newsItems.image_url} IS NULL AND ${newsItems.created_at} >= datetime('now', '-30 hours')`)
+            .where(sql`${newsItems.is_deleted} = 0 AND ${newsItems.image_url} IS NULL AND ${newsItems.created_at} >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-30 hours')`)
             .orderBy(sql`COALESCE(${newsItems.published_at}, ${newsItems.created_at}) DESC`)
             .limit(limit)
             .all() as { id: number; title: string; category: string | null; image_url: string | null }[];

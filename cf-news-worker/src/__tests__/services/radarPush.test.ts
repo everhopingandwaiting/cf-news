@@ -26,7 +26,7 @@ function makeEnv(kvMap: Map<string, string> = new Map()): any {
 }
 
 function utcNow(): string {
-  return new Date().toISOString().substring(0, 19).replace('T', ' ');
+  return new Date().toISOString();
 }
 
 async function seedRadarFixture(newsIds: number[]) {
