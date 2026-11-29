@@ -30,13 +30,7 @@ function getToday(): string {
 }
 
 function getTodayStart(): string {
-    const now = new Date();
-    const opts = { timeZone: 'Asia/Shanghai', year: 'numeric' as const, month: '2-digit' as const, day: '2-digit' as const };
-    const parts = new Intl.DateTimeFormat('en-CA', opts).formatToParts(now);
-    const y = parts.find(p => p.type === 'year')!.value;
-    const m = parts.find(p => p.type === 'month')!.value;
-    const d = parts.find(p => p.type === 'day')!.value;
-    return new Date(`${y}-${m}-${d}T00:00:00+08:00`).toISOString();
+    return new Date(`${getToday()}T00:00:00+08:00`).toISOString();
 }
 
 function hasAISearch(env: Bindings): boolean {

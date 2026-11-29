@@ -1,6 +1,6 @@
 import { Bindings } from '../types';
-import { getDb } from '../db';
-import { sql } from 'drizzle-orm';
+import { getDb, type DbClient } from '../db';
+import { sql, type SQL } from 'drizzle-orm';
 
 /**
  * 存储保留 cron：
@@ -19,42 +19,39 @@ export interface RetentionResult {
     batches: number;
 }
 
+/** 重复执行同一条限量语句，直到不足一批或达到 MAX_BATCHES。 */
+async function drainBatches(db: DbClient, statement: SQL): Promise<{ rows: number; batches: number }> {
+    let rows = 0;
+    let batches = 0;
+    for (let i = 0; i < MAX_BATCHES; i++) {
+        const res = await db.run(statement);
+        const changes = Number(res.meta?.changes ?? 0);
+        rows += changes;
+        batches++;
+        if (changes < BATCH_SIZE) break;
+    }
+    return { rows, batches };
+}
+
 export async function runRetention(env: Bindings): Promise<RetentionResult> {
     const db = getDb(env);
-    let contentCleared = 0;
-    let logsDeleted = 0;
-    let batches = 0;
+    const content = await drainBatches(db, sql`
+        UPDATE news_items SET content = NULL
+        WHERE id IN (
+            SELECT id FROM news_items
+            WHERE content IS NOT NULL
+              AND created_at < datetime('now', '-' || ${CONTENT_RETENTION_DAYS} || ' days')
+            LIMIT ${BATCH_SIZE}
+        )
+    `);
+    const logs = await drainBatches(db, sql`
+        DELETE FROM ai_call_log
+        WHERE id IN (
+            SELECT id FROM ai_call_log
+            WHERE created_at < datetime('now', '-' || ${AI_LOG_RETENTION_DAYS} || ' days')
+            LIMIT ${BATCH_SIZE}
+        )
+    `);
 
-    for (let i = 0; i < MAX_BATCHES; i++) {
-        const res = await db.run(sql`
-            UPDATE news_items SET content = NULL
-            WHERE id IN (
-                SELECT id FROM news_items
-                WHERE content IS NOT NULL
-                  AND created_at < datetime('now', '-' || ${CONTENT_RETENTION_DAYS} || ' days')
-                LIMIT ${BATCH_SIZE}
-            )
-        `);
-        const changes = Number(res.meta?.changes ?? 0);
-        contentCleared += changes;
-        batches++;
-        if (changes < BATCH_SIZE) break;
-    }
-
-    for (let i = 0; i < MAX_BATCHES; i++) {
-        const res = await db.run(sql`
-            DELETE FROM ai_call_log
-            WHERE id IN (
-                SELECT id FROM ai_call_log
-                WHERE created_at < datetime('now', '-' || ${AI_LOG_RETENTION_DAYS} || ' days')
-                LIMIT ${BATCH_SIZE}
-            )
-        `);
-        const changes = Number(res.meta?.changes ?? 0);
-        logsDeleted += changes;
-        batches++;
-        if (changes < BATCH_SIZE) break;
-    }
-
-    return { contentCleared, logsDeleted, batches };
+    return { contentCleared: content.rows, logsDeleted: logs.rows, batches: content.batches + logs.batches };
 }

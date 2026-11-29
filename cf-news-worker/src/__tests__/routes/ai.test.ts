@@ -178,3 +178,20 @@ describe('AI API - Trending insight', () => {
     expect(body.insight).toBeTruthy();
   });
 });
+
+describe('AI API - Debug stream auth', () => {
+  it('POST /api/ai/debug/stream - 无 token 返回 401', async () => {
+    const { status, body } = await request(app, db, '/api/ai/debug/stream', { method: 'POST' });
+    expect(status).toBe(401);
+    expect(body.error).toBeTruthy();
+  });
+
+  it('POST /api/ai/debug/stream - 非管理员返回 403', async () => {
+    const { status, body } = await request(app, db, '/api/ai/debug/stream', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(status).toBe(403);
+    expect(body.error).toBe('无权限');
+  });
+});

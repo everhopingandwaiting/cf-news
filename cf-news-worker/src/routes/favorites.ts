@@ -1,20 +1,12 @@
 import { Hono } from 'hono';
 import { Bindings } from '../types';
-import { verifyJWT } from './auth';
+import { getUserId } from './authUtil';
 import { eq, desc, count, and, sql } from 'drizzle-orm';
 import { getDb } from '../db';
 import { userFavorites } from '../db/schema';
 import { fetchNewsBundle } from '../services/archive';
 
 const favorites = new Hono<{ Bindings: Bindings }>();
-
-async function getUserId(c: any): Promise<number | null> {
-    const authHeader = c.req.header('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.substring(7);
-    const payload = await verifyJWT(token, c.env.JWT_SECRET);
-    return payload?.sub || null;
-}
 
 favorites.get('/', async (c) => {
     const userId = await getUserId(c);

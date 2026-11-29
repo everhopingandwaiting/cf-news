@@ -79,16 +79,10 @@ admin.post('/sources', async (c) => {
         return c.json({ error: '名称和订阅地址必填' }, 400);
     }
     const db = getDb(c.env);
-    await db.insert(newsSources).values({
+    const [created] = await db.insert(newsSources).values({
         name, url: url || '', feed_url,
         category: category || 'news', language: language || 'zh',
-    });
-    const created = await db.select({ id: newsSources.id })
-        .from(newsSources)
-        .where(eq(newsSources.feed_url, feed_url))
-        .orderBy(desc(newsSources.id))
-        .limit(1)
-        .get();
+    }).returning({ id: newsSources.id });
     return c.json({ success: true, id: created?.id }, 201);
 });
 
@@ -96,12 +90,18 @@ admin.put('/sources/:id', async (c) => {
     const id = parseInt(c.req.param('id'));
     const { name, url, feed_url, category, language, enabled, sort_order } = await c.req.json();
     const db = getDb(c.env);
-    await db.update(newsSources).set({
-        name, url: url || '', feed_url,
-        category: category || 'news', language: language || 'zh',
-        enabled: enabled !== undefined ? (enabled ? 1 : 0) : 1,
-        sort_order: sort_order !== undefined ? sort_order : 99,
-    }).where(eq(newsSources.id, id));
+    // 只更新传入字段：以前缺省 enabled/sort_order 会写成 1/99，静默把已禁用的源重新启用
+    const patch: Partial<typeof newsSources.$inferInsert> = {};
+    if (name !== undefined) patch.name = name;
+    if (url !== undefined) patch.url = url;
+    if (feed_url !== undefined) patch.feed_url = feed_url;
+    if (category !== undefined) patch.category = category || 'news';
+    if (language !== undefined) patch.language = language || 'zh';
+    if (enabled !== undefined) patch.enabled = enabled ? 1 : 0;
+    if (sort_order !== undefined) patch.sort_order = sort_order;
+    if (Object.keys(patch).length > 0) {
+        await db.update(newsSources).set(patch).where(eq(newsSources.id, id));
+    }
     return c.json({ success: true });
 });
 

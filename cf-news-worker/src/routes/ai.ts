@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { Bindings } from '../types';
 import { askQuestion, findRelated, getDailyDigest, generateDailyDigest, listDigestDates } from '../services/aiSearch';
 import { verifyJWT } from './auth';
+import { edgeGet, edgePut } from '../services/edgeCache';
+import { escapeLike } from '../services/escapeLike';
 import { eq, sql, like, and, ne, or, desc, isNotNull } from 'drizzle-orm';
 import { getDb, getArchiveDb } from '../db';
 import { newsItems, newsSources } from '../db/schema';
@@ -109,11 +111,7 @@ router.get('/related/:id', async (c) => {
         const id = parseInt(c.req.param('id'));
         if (isNaN(id)) return c.json({ error: 'Invalid id' }, 400);
 
-        const cacheVer = await c.env.KV.get('news_cache_ver').catch(() => null) || '0';
-        const cacheKey = new Request(`https://related/${id}?cv=${cacheVer}`, {
-            headers: { 'Accept': 'application/json' },
-        });
-        const cached = await caches.default.match(cacheKey);
+        const { key: cacheKey, cached } = await edgeGet(c, ver => `https://related/${id}?cv=${ver}`);
         if (cached) return cached;
 
         const db = getDb(c.env);
@@ -224,7 +222,7 @@ router.get('/related/:id', async (c) => {
                 'Cache-Control': 'public, max-age=3600, s-maxage=3600',
             },
         });
-        c.executionCtx.waitUntil(caches.default.put(cacheKey, res.clone()));
+        edgePut(c, cacheKey, res);
         return res;
     } catch (error) {
         return c.json({ error: String(error) }, 500);
@@ -240,7 +238,7 @@ router.post('/trending/insight', async (c) => {
         }
         const period = hours || 24;
 
-        const escaped = keyword.replace(/[%_]/g, '=$&');
+        const escaped = escapeLike(keyword);
         const db = getDb(c.env);
         const newsRows = await db.all<{
             title: string; description: string; source_name: string; published_at: string;
@@ -248,9 +246,9 @@ router.post('/trending/insight', async (c) => {
             SELECT n.title, n.description, ns.name as source_name, n.published_at
             FROM news_items n
             LEFT JOIN news_sources ns ON n.source_id = ns.id
-            WHERE n.created_at >= datetime('now', '-' || ${period} || ' hours')
+            WHERE n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ${period} || ' hours')
               AND n.is_deleted = 0
-              AND (n.title LIKE ${`%${escaped}%`} ESCAPE '=' OR n.description LIKE ${`%${escaped}%`} ESCAPE '=')
+              AND (n.title LIKE ${`%${escaped}%`} ESCAPE '\\' OR n.description LIKE ${`%${escaped}%`} ESCAPE '\\')
             ORDER BY n.published_at DESC
             LIMIT 8
         `);
@@ -277,6 +275,19 @@ router.post('/trending/insight', async (c) => {
 
 // Debug: test stream connection
 router.post('/debug/stream', async (c) => {
+    // 会打光各 provider 的额度，必须只让管理员调用（与 index.ts 的 admin 守卫同款校验）
+    const authHeader = c.req.header('Authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return c.json({ error: '请先登录' }, 401);
+    }
+    const payload = await verifyJWT(authHeader.substring(7), c.env.JWT_SECRET);
+    if (!payload) {
+        return c.json({ error: '登录已过期' }, 401);
+    }
+    if (payload.role !== 'admin') {
+        return c.json({ error: '无权限' }, 403);
+    }
+
     const results: any[] = [];
     const { getProviderOrder, getModels, getProviderInfo } = await import('../services/aiProvider');
 

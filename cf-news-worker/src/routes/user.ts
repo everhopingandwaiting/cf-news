@@ -1,21 +1,14 @@
 import { Hono } from 'hono';
 import { Bindings } from '../types';
-import { verifyJWT } from './auth';
+import { getUserId } from './authUtil';
 import { getRecommendations } from '../services/recommender';
 import { eq, and, sql, count, desc } from 'drizzle-orm';
 import { getDb } from '../db';
 import { userPreferences, pushSubscriptions, users, userFavorites, userReadHistory, userReadLater, userAlertKeywords } from '../db/schema';
 import { fetchNewsBundle } from '../services/archive';
+import { escapeLike } from '../services/escapeLike';
 
 const user = new Hono<{ Bindings: Bindings }>();
-
-async function getUserId(c: any): Promise<number | null> {
-    const authHeader = c.req.header('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.substring(7);
-    const payload = await verifyJWT(token, c.env.JWT_SECRET);
-    return payload?.sub || null;
-}
 
 user.post('/digest', async (c) => {
     const userId = await getUserId(c);
@@ -187,10 +180,14 @@ user.get('/radar', async (c) => {
             .orderBy(desc(userAlertKeywords.created_at))
             .all();
 
-        const alerts = [];
-        for (const keyword of keywords.slice(0, 20)) {
-            const escaped = keyword.keyword.replace(/[%_\\]/g, '\\$&');
-            const articles = await db.all<any>(sql`
+        const targets = keywords.slice(0, 20);
+        // 一次 DB.batch 替代 ≤20 次串行查询（每条仍是"该关键词最新 5 条"原语义）。
+        // 这里的 LIKE 查询是 radarPush.findRecentNewsIds 的展示侧复刻，故意保留两份：
+        // 推送侧多一条 id 水位线（AND n.id > afterId），展示侧不需要。
+        const results = targets.length === 0 ? [] : await c.env.DB.batch(targets.map(k => {
+            const escaped = escapeLike(k.keyword);
+            const like = `%${escaped}%`;
+            return c.env.DB.prepare(`
                 SELECT n.id, n.source_id, n.title, n.url, n.description, n.image_url, n.category,
                        n.published_at, n.created_at, s.name as source_name, s.language as source_lang,
                        ns.summary as ai_summary, nt.take as ai_take
@@ -199,13 +196,16 @@ user.get('/radar', async (c) => {
                 LEFT JOIN news_summaries ns ON ns.news_id = n.id
                 LEFT JOIN news_ai_take nt ON nt.news_id = n.id
                 WHERE n.is_deleted = 0
-                  AND n.created_at >= datetime('now', '-' || ${hours} || ' hours')
-                  AND (n.title LIKE ${'%' + escaped + '%'} ESCAPE '\\' OR n.description LIKE ${'%' + escaped + '%'} ESCAPE '\\')
+                  AND n.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-' || ? || ' hours')
+                  AND (n.title LIKE ? ESCAPE '\\' OR n.description LIKE ? ESCAPE '\\')
                 ORDER BY COALESCE(n.published_at, n.created_at) DESC
                 LIMIT 5
-            `);
-            alerts.push({ ...keyword, count: articles.length, articles });
-        }
+            `).bind(hours, like, like);
+        }));
+        const alerts = targets.map((keyword, i) => {
+            const articles = (results[i]?.results ?? []) as any[];
+            return { ...keyword, count: articles.length, articles };
+        });
         return c.json({ keywords, alerts });
     } catch (error) {
         console.error('radar list error:', error);

@@ -315,12 +315,13 @@ export async function getAvailableModels(env: Bindings, provider: string, limit:
 export async function doOpenAICompat(
     env: Bindings, provider: string, baseUrl: string, apiKey: string,
     model: string, messages: { role: string; content: string }[],
-    options?: { max_tokens?: number; temperature?: number; news_id?: number; news_title?: string; max_output?: number; timeout_ms?: number }
+    options?: { max_tokens?: number; temperature?: number; news_id?: number; news_title?: string; max_output?: number; timeout_ms?: number; prompt_length?: number }
 ): Promise<string | null> {
     const start = Date.now();
     const baseMaxTokens = options?.max_tokens ?? (await getConfigInt(env, 'summary_max_tokens', 300));
     const maxTokens = options?.max_output ? Math.min(baseMaxTokens, options.max_output) : baseMaxTokens;
     const temp = options?.temperature ?? parseFloat(await getConfig(env, 'summary_temperature') || '0.3');
+    const promptLength = options?.prompt_length ?? JSON.stringify(messages).length;
     try {
         const url = baseUrl.endsWith('/') ? `${baseUrl}chat/completions` : `${baseUrl}/chat/completions`;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -336,7 +337,7 @@ export async function doOpenAICompat(
             const error = `HTTP ${res.status}: ${errText.substring(0, 500)}`;
             console.error(`${provider}/${model} error ${res.status}: ${errText}`);
             await logAICall(env, { provider, model, news_id: options?.news_id, news_title: options?.news_title,
-                prompt_length: JSON.stringify(messages).length, response_length: 0, response_preview: errText,
+                prompt_length: promptLength, response_length: 0, response_preview: errText,
                 duration_ms: Date.now() - start, success: false, error });
             // 免鉴权供应商没有 key 可失效：403 只可能来自网关风控，不应长期禁用整 provider
             if (apiKey && isKeyError(res.status, errText)) await markProviderKeyFailed(env, provider);
@@ -351,13 +352,13 @@ export async function doOpenAICompat(
         const body: any = await res.json();
         const text = body?.choices?.[0]?.message?.content || '';
         await logAICall(env, { provider, model, news_id: options?.news_id, news_title: options?.news_title,
-            prompt_length: JSON.stringify(messages).length, response_length: text.length, response_preview: text,
+            prompt_length: promptLength, response_length: text.length, response_preview: text,
             duration_ms: Date.now() - start, success: !!text });
         if (!text) await markFailed(env, model, provider);
         return text || null;
     } catch (e: any) {
         await logAICall(env, { provider, model, news_id: options?.news_id, news_title: options?.news_title,
-            prompt_length: JSON.stringify(messages).length, response_length: 0,
+            prompt_length: promptLength, response_length: 0,
             duration_ms: Date.now() - start, success: false, error: String(e) });
         if (!isInfraError(e)) await markFailed(env, model, provider);
         return null;
@@ -366,23 +367,24 @@ export async function doOpenAICompat(
 
 export async function doCF(
     env: Bindings, model: string, messages: { role: string; content: string }[],
-    options?: { max_tokens?: number; temperature?: number; news_id?: number; news_title?: string; max_output?: number }
+    options?: { max_tokens?: number; temperature?: number; news_id?: number; news_title?: string; max_output?: number; prompt_length?: number }
 ): Promise<string | null> {
     const start = Date.now();
     const baseMaxTokens = options?.max_tokens ?? (await getConfigInt(env, 'summary_max_tokens', 300));
     const maxTokens = options?.max_output ? Math.min(baseMaxTokens, options.max_output) : baseMaxTokens;
     const temp = options?.temperature ?? parseFloat(await getConfig(env, 'summary_temperature') || '0.3');
+    const promptLength = options?.prompt_length ?? JSON.stringify(messages).length;
     try {
         const r: any = await env.AI.run(model, { messages, max_tokens: maxTokens, temperature: temp });
         const text = r?.response || r?.choices?.[0]?.message?.content || '';
         await logAICall(env, { provider: 'cloudflare', model, news_id: options?.news_id, news_title: options?.news_title,
-            prompt_length: JSON.stringify(messages).length, response_length: text.length, response_preview: text,
+            prompt_length: promptLength, response_length: text.length, response_preview: text,
             duration_ms: Date.now() - start, success: !!text });
         if (!text) await markFailed(env, model, 'cloudflare');
         return text || null;
     } catch (e: any) {
         await logAICall(env, { provider: 'cloudflare', model, news_id: options?.news_id, news_title: options?.news_title,
-            prompt_length: JSON.stringify(messages).length, response_length: 0,
+            prompt_length: promptLength, response_length: 0,
             duration_ms: Date.now() - start, success: false, error: String(e) });
         if (!isInfraError(e)) await markFailed(env, model, 'cloudflare');
         return null;
@@ -400,6 +402,8 @@ export interface AIOptions {
     /** 只尝试 max_output ≥ 该值的模型（大 batch 场景，防输出截断） */
     min_max_output?: number;
     timeout_ms?: number;
+    /** callAI 内部复用：prompt 长度只算一次，避免每次尝试重复 stringify */
+    prompt_length?: number;
 }
 
 /**
@@ -449,12 +453,21 @@ export async function callAI(env: Bindings, prompt: string, options?: AIOptions)
     const maxModels = await getMaxModelsPerProvider(env);
     const { min_context, min_max_output } = options || {};
 
+    // 每次尝试（最多 8 provider × 2 model）都会进 doCF/doOpenAICompat；
+    // 配置与 prompt 长度在入口取/算一次，随 options 传下去，避免 32 次 D1 读与重复 stringify
+    const shared: AIOptions = {
+        ...options,
+        prompt_length: JSON.stringify(messages).length,
+        max_tokens: options?.max_tokens ?? await getConfigInt(env, 'summary_max_tokens', 300),
+        temperature: options?.temperature ?? parseFloat(await getConfig(env, 'summary_temperature') || '0.3'),
+    };
+
     for (const provider of order) {
         if (provider === 'cloudflare') {
             const specs = (await getAvailableModelSpecs(env, 'cloudflare', maxModels))
                 .filter(s => (!min_context || s.context_size >= min_context) && (!min_max_output || s.max_output >= min_max_output));
             for (const spec of specs) {
-                const result = await doCF(env, spec.model_id, messages, { ...options, max_output: spec.max_output });
+                const result = await doCF(env, spec.model_id, messages, { ...shared, max_output: spec.max_output });
                 if (result) return result;
             }
         } else {
@@ -463,7 +476,7 @@ export async function callAI(env: Bindings, prompt: string, options?: AIOptions)
             const specs = (await getAvailableModelSpecs(env, provider, maxModels))
                 .filter(s => (!min_context || s.context_size >= min_context) && (!min_max_output || s.max_output >= min_max_output));
             for (const spec of specs) {
-                const result = await doOpenAICompat(env, provider, info.base_url, info.api_key, spec.model_id, messages, { ...options, max_output: spec.max_output });
+                const result = await doOpenAICompat(env, provider, info.base_url, info.api_key, spec.model_id, messages, { ...shared, max_output: spec.max_output });
                 if (result) return result;
             }
         }

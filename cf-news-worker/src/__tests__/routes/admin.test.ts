@@ -127,6 +127,7 @@ describe('Admin API - Sources CRUD', () => {
     });
     expect(status).toBe(201);
     expect(body.success).toBe(true);
+    expect(body.id).toBeGreaterThan(0);
   });
 
   it('POST /api/admin/sources - validates required fields', async () => {
@@ -159,6 +160,23 @@ describe('Admin API - Advanced operations', () => {
     });
     expect(status).toBe(200);
     expect(body.success).toBe(true);
+  });
+
+  it('PUT /api/admin/sources/:id - 只改 name 时不重置 enabled/sort_order', async () => {
+    await db.seed('news_sources', [{ id: 51, name: 'Kept', feed_url: 'https://kept/rss', category: 'news', language: 'en', enabled: 0, sort_order: 42 }]);
+    const { status } = await request(app, db, '/api/admin/sources/51', {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { name: 'Renamed' },
+    });
+    expect(status).toBe(200);
+
+    const { body } = await request(app, db, '/api/admin/sources', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const src = body.sources.find((s: any) => s.id === 51);
+    // 未传的字段必须保持原值（尤其 enabled=0，不能被默认成 1 重新启用）
+    expect(src).toMatchObject({ name: 'Renamed', feed_url: 'https://kept/rss', enabled: 0, sort_order: 42 });
   });
 
   it('POST /api/admin/sources/dedup - deduplicates sources', async () => {
