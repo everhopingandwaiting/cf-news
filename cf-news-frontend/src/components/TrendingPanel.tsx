@@ -1,7 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { NewsItem } from '../types';
 import type { TrendingWord, Topic, CategoryInfo, CompareSeries, HourlySource, HourlyCat, TrendTheme, TrendingOverview, ThemePerspective } from './trending/types';
-import { KEYWORD_ARTICLES_LIMIT, MAX_COMPARE_KWS } from './trending/types';
+import { KEYWORD_ARTICLES_LIMIT, MAX_COMPARE_KWS, MAX_RISING_TOPICS } from './trending/types';
+import {
+    getNews, getRadarRanks, getThemePerspectives, getTrendingCategories, getTrendingCompare,
+    getTrendingHourly, getTrendingInsight, getTrendingKeywords, getTrendingOverview, getTrendingThemes, getTrendingTopics,
+} from '../api/client';
 import PeriodSelector from './trending/PeriodSelector';
 import TrendingThemesTab from './trending/TrendingThemesTab';
 import TrendingHotKeywords from './trending/TrendingHotKeywords';
@@ -24,95 +28,103 @@ const TABS: { key: TabKey; label: string; icon: IconName; aria: string }[] = [
     { key: 'cats', label: '分类', icon: 'grid', aria: '分类分布' },
 ];
 
+const EMPTY: never[] = [];
+
+/** 面板级数据：visible / 周期变化或 reload 时重新拉取 */
+function usePeriodResource<T>(load: (hours: number) => Promise<T>, hours: number, enabled: boolean) {
+    const [tick, setTick] = useState(0);
+    const [state, setState] = useState<{ data: T | null; loading: boolean; failed: boolean }>({ data: null, loading: true, failed: false });
+    useEffect(() => {
+        if (!enabled) return;
+        let cancelled = false;
+        setState(s => ({ ...s, loading: true, failed: false }));
+        load(hours)
+            .then(data => { if (!cancelled) setState({ data, loading: false, failed: false }); })
+            .catch(() => { if (!cancelled) setState(s => ({ ...s, loading: false, failed: true })); });
+        return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [hours, enabled, tick]);
+    return { data: state.data, loading: state.loading, failed: state.failed, reload: () => setTick(t => t + 1) };
+}
+
+/** 关键词级数据：按关键词缓存，重复点同一个词不重拉 */
+function useKeywordResource<T>(load: (keyword: string) => Promise<T>) {
+    const [state, setState] = useState<{ keyword: string; data: T | null; loading: boolean } | null>(null);
+    const seq = useRef(0);
+    function fetchFor(keyword: string) {
+        if (state?.keyword === keyword && !state.loading) return;
+        const n = ++seq.current;
+        setState({ keyword, data: null, loading: true });
+        load(keyword)
+            .then(data => { if (n === seq.current) setState({ keyword, data, loading: false }); })
+            .catch(() => { if (n === seq.current) setState({ keyword, data: null, loading: false }); });
+    }
+    function reset() { seq.current++; setState(null); }
+    return { state, fetchFor, reset };
+}
+
 export default function TrendingPanel({ visible, onClose, onSearch, onSelectArticle }: { visible: boolean; onClose: () => void; onSearch: (keyword: string) => void; onSelectArticle?: (item: NewsItem) => void }) {
     const [tab, setTab] = useState<TabKey>('themes');
     const [period, setPeriod] = useState(24);
-    const [keywords, setKeywords] = useState<TrendingWord[]>([]);
-    const [topics, setTopics] = useState<Topic[]>([]);
     const [activeTopic, setActiveTopic] = useState<string | null>(null);
-    const [kwLoading, setKwLoading] = useState(true);
-    const [tpLoading, setTpLoading] = useState(true);
-    const [dropped, setDropped] = useState<string[]>([]);
-    const [activity, setActivity] = useState<{ hour: string; count: number }[]>([]);
-    const [error, setError] = useState<string | null>(null);
-    const [kwArticles, setKwArticles] = useState<{ keyword: string; items: NewsItem[]; loading: boolean } | null>(null);
-    const [categories, setCategories] = useState<CategoryInfo[]>([]);
-    const [catLoading, setCatLoading] = useState(false);
     const [compareKws, setCompareKws] = useState<string[]>([]);
     const [compareSeries, setCompareSeries] = useState<CompareSeries[]>([]);
     const [compareLoading, setCompareLoading] = useState(false);
-    const [insight, setInsight] = useState<{ keyword: string; text: string; loading: boolean } | null>(null);
-    const [hourlySrc, setHourlySrc] = useState<HourlySource[]>([]);
-    const [hourlyCat, setHourlyCat] = useState<HourlyCat[]>([]);
-    const [hourlyLoading, setHourlyLoading] = useState(false);
-    const [kwFetchController, setKwFetchController] = useState<AbortController | null>(null);
-    const [themes, setThemes] = useState<TrendTheme[]>([]);
-    const [themeLoading, setThemeLoading] = useState(false);
     const [radarRanks, setRadarRanks] = useState<{ rank: number; service: string }[]>([]);
-    const [overview, setOverview] = useState<TrendingOverview | null>(null);
-    const [overviewLoading, setOverviewLoading] = useState(true);
-    const [perspective, setPerspective] = useState<{ keyword: string; data: ThemePerspective | null; loading: boolean } | null>(null);
+
+    const themesRes = usePeriodResource(h => getTrendingThemes(h).then(d => d.themes || EMPTY as TrendTheme[]), period, visible);
+    const keywordsRes = usePeriodResource(async h => {
+        const d = await getTrendingKeywords(h);
+        return { words: d.trending || EMPTY as TrendingWord[], dropped: d.dropped || [] };
+    }, period, visible);
+    const topicsRes = usePeriodResource(h => getTrendingTopics(h).then(d => d.topics || EMPTY as Topic[]), period, visible);
+    const categoriesRes = usePeriodResource(h => getTrendingCategories(h).then(d => d.categories || EMPTY as CategoryInfo[]), period, visible);
+    const hourlyRes = usePeriodResource(async h => {
+        const d = await getTrendingHourly(h);
+        return { sources: d.sources || EMPTY as HourlySource[], categories: d.categories || EMPTY as HourlyCat[] };
+    }, period, visible);
+    const overviewRes = usePeriodResource(async h => {
+        const d = await getTrendingOverview(h);
+        if (d.overview === undefined && d.keywords === undefined) return null;
+        return { overview: d.overview ?? null, keywords: d.keywords || [], generated_at: d.generated_at || '' } as TrendingOverview;
+    }, period, visible);
+
+    const kwArticlesRes = useKeywordResource<NewsItem[]>(async keyword => (await getNews({ search: keyword, limit: KEYWORD_ARTICLES_LIMIT })).news || EMPTY);
+    const insightRes = useKeywordResource<string>(async keyword => {
+        try {
+            const d = await getTrendingInsight(keyword, period);
+            return d.insight || d.error || '无法生成分析';
+        } catch { return '分析失败'; }
+    });
+    const perspectiveRes = useKeywordResource<ThemePerspective | null>(async keyword => {
+        const d = await getThemePerspectives(keyword, period);
+        return d.perspective
+            ? { keyword, perspective: d.perspective, related: d.related || [], generated_at: d.generated_at || '' }
+            : null;
+    });
 
     useEffect(() => {
         if (!visible) return;
-        setError(null);
-        setKwLoading(true);
-        setTpLoading(true);
-        setCatLoading(true);
-        setThemeLoading(true);
-        setKwArticles(null);
-
-        fetch(`/api/news/trending/radar`)
-            .then(r => r.json())
-            .then(data => { if (data.ranks) setRadarRanks(data.ranks); })
+        let cancelled = false;
+        getRadarRanks()
+            .then(d => { if (!cancelled && d.ranks) setRadarRanks(d.ranks); })
             .catch(() => {});
+        return () => { cancelled = true; };
+    }, [visible]);
 
-        fetch(`/api/news/trending/themes?hours=${period}`)
-            .then(r => r.json())
-            .then(data => { if (data.themes) setThemes(data.themes); })
-            .catch(() => {})
-            .finally(() => setThemeLoading(false));
+    // 切周期时收起上次的关键词文章面板
+    useEffect(() => { kwArticlesRes.reset(); }, [visible, period]); // eslint-disable-line react-hooks/exhaustive-deps
 
-        fetch(`/api/news/trending?hours=${period}`)
-            .then(r => r.json())
-            .then(data => { if (data.trending) setKeywords(data.trending); if (data.dropped) setDropped(data.dropped); })
-            .catch(() => setError('加载趋势数据失败'))
-            .finally(() => setKwLoading(false));
+    const keywords = keywordsRes.data?.words ?? EMPTY as TrendingWord[];
+    const dropped = keywordsRes.data?.dropped ?? EMPTY;
+    const topics = topicsRes.data ?? EMPTY as Topic[];
+    const categories = categoriesRes.data ?? EMPTY as CategoryInfo[];
+    const themes = themesRes.data ?? EMPTY as TrendTheme[];
+    const hourlySrc = hourlyRes.data?.sources ?? EMPTY as HourlySource[];
+    const hourlyCat = hourlyRes.data?.categories ?? EMPTY as HourlyCat[];
+    const error = keywordsRes.failed ? '加载趋势数据失败' : null;
 
-        fetch(`/api/news/trending/topics?hours=${period}`)
-            .then(r => r.json())
-            .then(data => { if (data.topics) setTopics(data.topics); })
-            .catch(() => {})
-            .finally(() => setTpLoading(false));
-
-        fetch(`/api/news/trending/categories?hours=${period}`)
-            .then(r => r.json())
-            .then(data => { if (data.categories) setCategories(data.categories); })
-            .catch(() => {})
-            .finally(() => setCatLoading(false));
-
-        setHourlyLoading(true);
-        fetch(`/api/news/trending/hourly?hours=${period}`)
-            .then(r => r.json())
-            .then(data => {
-                if (data.sources) setHourlySrc(data.sources);
-                if (data.categories) setHourlyCat(data.categories);
-            })
-            .catch(() => {})
-            .finally(() => setHourlyLoading(false));
-
-        setOverviewLoading(true);
-        fetch(`/api/news/trending/overview?hours=${period}`)
-            .then(r => r.json())
-            .then(data => {
-                if (data.overview !== undefined || data.keywords !== undefined) {
-                    setOverview({ overview: data.overview ?? null, keywords: data.keywords ?? [], generated_at: data.generated_at || '' });
-                }
-            })
-            .catch(() => {})
-            .finally(() => setOverviewLoading(false));
-    }, [visible, period]);
-
+    const [activity, setActivity] = useState<{ hour: string; count: number }[]>([]);
     useEffect(() => {
         if (topics.length === 0) return;
         const hourTotals: Record<string, number> = {};
@@ -130,12 +142,13 @@ export default function TrendingPanel({ visible, onClose, onSearch, onSelectArti
 
     useEffect(() => {
         if (compareKws.length < 2) { setCompareSeries([]); return; }
+        let cancelled = false;
         setCompareLoading(true);
-        fetch(`/api/news/trending/compare?keywords=${compareKws.join(',')}&hours=${period}`)
-            .then(r => r.json())
-            .then(data => { if (data.series) setCompareSeries(data.series); })
+        getTrendingCompare(compareKws, period)
+            .then(data => { if (!cancelled && data.series) setCompareSeries(data.series); })
             .catch(() => {})
-            .finally(() => setCompareLoading(false));
+            .finally(() => { if (!cancelled) setCompareLoading(false); });
+        return () => { cancelled = true; };
     }, [compareKws, period]);
 
     if (!visible) return null;
@@ -155,7 +168,7 @@ export default function TrendingPanel({ visible, onClose, onSearch, onSelectArti
         })
         .filter((r): r is NonNullable<typeof r> => r !== null)
         .sort((a, b) => b.pct - a.pct)
-        .slice(0, 20);
+        .slice(0, MAX_RISING_TOPICS);
 
     function toggleCompareKw(kw: string) {
         setCompareKws(prev =>
@@ -174,59 +187,6 @@ export default function TrendingPanel({ visible, onClose, onSearch, onSelectArti
         } else {
             toggleCompareKw(kw);
         }
-    }
-
-    function fetchKeywordArticles(keyword: string) {
-        if (kwArticles?.keyword === keyword && !kwArticles.loading) return;
-        if (kwFetchController) kwFetchController.abort();
-        const controller = new AbortController();
-        setKwFetchController(controller);
-        setKwArticles({ keyword, items: [], loading: true });
-        fetch(`/api/news?search=${encodeURIComponent(keyword)}&limit=${KEYWORD_ARTICLES_LIMIT}`, { signal: controller.signal })
-            .then(r => r.json())
-            .then(data => { if (!controller.signal.aborted) setKwArticles({ keyword, items: data.news || [], loading: false }); })
-            .catch(() => { if (!controller.signal.aborted) setKwArticles({ keyword, items: [], loading: false }); });
-    }
-
-    function fetchInsight(keyword: string) {
-        if (insight?.keyword === keyword && !insight.loading) return;
-        setInsight({ keyword, text: '', loading: true });
-        fetch('/api/ai/trending/insight', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ keyword, hours: period }),
-        })
-            .then(r => r.json())
-            .then(data => setInsight({ keyword, text: data.insight || data.error || '无法生成分析', loading: false }))
-            .catch(() => setInsight({ keyword, text: '分析失败', loading: false }));
-    }
-
-    // 主题多视角分析（按关键词缓存，切换主题时重新拉取）
-    function fetchPerspective(keyword: string) {
-        if (perspective?.keyword === keyword && !perspective.loading) return;
-        setPerspective({ keyword, data: null, loading: true });
-        fetch(`/api/news/trending/theme-perspectives?keyword=${encodeURIComponent(keyword)}&hours=${period}`)
-            .then(r => r.json())
-            .then(data => {
-                if (data.perspective) {
-                    setPerspective({ keyword, data: { keyword, perspective: data.perspective, related: data.related || [], generated_at: data.generated_at || '' }, loading: false });
-                } else {
-                    setPerspective({ keyword, data: null, loading: false });
-                }
-            })
-            .catch(() => setPerspective({ keyword, data: null, loading: false }));
-    }
-
-    async function refreshOverview() {
-        setOverviewLoading(true);
-        try {
-            const res = await fetch(`/api/news/trending/overview?hours=${period}`);
-            const data = await res.json();
-            if (data.overview !== undefined || data.keywords !== undefined) {
-                setOverview({ overview: data.overview ?? null, keywords: data.keywords ?? [], generated_at: data.generated_at || '' });
-            }
-        } catch { /* 刷新失败保留旧数据 */ }
-        finally { setOverviewLoading(false); }
     }
 
     const handlePeriodChange = (p: number) => { setPeriod(p); setCompareKws([]); };
@@ -260,9 +220,9 @@ export default function TrendingPanel({ visible, onClose, onSearch, onSelectArti
                     )}
 
                     <TrendingOverviewCard
-                        overview={overview}
-                        loading={overviewLoading}
-                        onRefresh={refreshOverview}
+                        overview={overviewRes.data}
+                        loading={overviewRes.loading}
+                        onRefresh={overviewRes.reload}
                         onKeywordClick={handleCompareKeyword}
                     />
 
@@ -282,19 +242,19 @@ export default function TrendingPanel({ visible, onClose, onSearch, onSelectArti
                         </div>
                     )}
 
-                    {tab === 'themes' && <TrendingThemesTab themes={themes} themeLoading={themeLoading} fetchKeywordArticles={fetchKeywordArticles} fetchInsight={fetchInsight} perspective={perspective} fetchPerspective={fetchPerspective} onSearch={onSearch} onSelectArticle={onSelectArticle} onClose={onClose} />}
+                    {tab === 'themes' && <TrendingThemesTab themes={themes} themeLoading={themesRes.loading} fetchKeywordArticles={kwArticlesRes.fetchFor} fetchInsight={insightRes.fetchFor} perspective={perspectiveRes.state ? { keyword: perspectiveRes.state.keyword, data: perspectiveRes.state.data, loading: perspectiveRes.state.loading } : null} fetchPerspective={perspectiveRes.fetchFor} onSearch={onSearch} onSelectArticle={onSelectArticle} onClose={onClose} />}
 
-                    {tab === 'hot' && <TrendingHotKeywords keywords={keywords} kwLoading={kwLoading} error={error} maxWordCount={maxWordCount} topics={topics} kwArticles={kwArticles} setKwArticles={setKwArticles} dropped={dropped} fetchKeywordArticles={fetchKeywordArticles} fetchInsight={fetchInsight} handleCompareKeyword={handleCompareKeyword} onSearch={onSearch} onSelectArticle={onSelectArticle} onClose={onClose} compareKws={compareKws} compareSeries={compareSeries} compareLoading={compareLoading} />}
+                    {tab === 'hot' && <TrendingHotKeywords keywords={keywords} kwLoading={keywordsRes.loading} error={error} maxWordCount={maxWordCount} topics={topics} kwArticles={kwArticlesRes.state ? { keyword: kwArticlesRes.state.keyword, items: kwArticlesRes.state.data ?? EMPTY, loading: kwArticlesRes.state.loading } : null} setKwArticles={v => { if (!v) kwArticlesRes.reset(); }} dropped={dropped} fetchKeywordArticles={kwArticlesRes.fetchFor} fetchInsight={insightRes.fetchFor} handleCompareKeyword={handleCompareKeyword} onSearch={onSearch} onSelectArticle={onSelectArticle} onClose={onClose} compareKws={compareKws} compareSeries={compareSeries} compareLoading={compareLoading} />}
 
-                    {tab === 'rise' && <TrendingRisingTopics risingTopics={risingTopics} tpLoading={tpLoading} keywords={keywords} onSearch={onSearch} onClose={onClose} />}
+                    {tab === 'rise' && <TrendingRisingTopics risingTopics={risingTopics} tpLoading={topicsRes.loading} keywords={keywords} onSearch={onSearch} onClose={onClose} />}
 
-                    {tab === 'chart' && <TrendingChartTab tpLoading={tpLoading} topics={topics} activeTopic={activeTopic} setActiveTopic={setActiveTopic} categories={categories} catLoading={catLoading} keywords={keywords} compareKws={compareKws} setCompareKws={setCompareKws} compareSeries={compareSeries} compareLoading={compareLoading} activity={activity} />}
+                    {tab === 'chart' && <TrendingChartTab tpLoading={topicsRes.loading} topics={topics} activeTopic={activeTopic} setActiveTopic={setActiveTopic} categories={categories} catLoading={categoriesRes.loading} keywords={keywords} compareKws={compareKws} setCompareKws={setCompareKws} compareSeries={compareSeries} compareLoading={compareLoading} activity={activity} />}
 
-                    {tab === 'sources' && <TrendingHourlyChart mode="sources" sources={hourlySrc} categories={hourlyCat} loading={hourlyLoading} />}
-                    {tab === 'cats' && <TrendingHourlyChart mode="cats" sources={hourlySrc} categories={hourlyCat} loading={hourlyLoading} />}
+                    {tab === 'sources' && <TrendingHourlyChart mode="sources" sources={hourlySrc} categories={hourlyCat} loading={hourlyRes.loading} />}
+                    {tab === 'cats' && <TrendingHourlyChart mode="cats" sources={hourlySrc} categories={hourlyCat} loading={hourlyRes.loading} />}
                 </div>
 
-                <TrendingInsightTooltip insight={insight} setInsight={setInsight} />
+                <TrendingInsightTooltip insight={insightRes.state ? { keyword: insightRes.state.keyword, text: insightRes.state.data ?? '', loading: insightRes.state.loading } : null} setInsight={v => { if (!v) insightRes.reset(); }} />
             </div>
         </div>
     );

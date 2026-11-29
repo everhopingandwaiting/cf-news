@@ -102,17 +102,13 @@ export async function triggerIllustration(newsId: number): Promise<{ image_url: 
   return data;
 }
 
-export async function translateText(text: string, lang: string): Promise<string | null> {
-  try {
-    const { data } = await api.post('/api/translate', { text, lang });
-    return data.translated || null;
-  } catch {
-    return null;
-  }
+export async function translate(text: string, lang: string): Promise<{ translated?: string }> {
+  const { data } = await api.post('/api/translate', { text, lang });
+  return data;
 }
 
-export async function askQuestion(question: string): Promise<{ answer: string; chunks?: any[] }> {
-  const { data } = await api.post('/api/ai/ask', { question, stream: false });
+export async function getNewsContent(newsId: number): Promise<{ content?: string; error?: string }> {
+  const { data } = await api.get(`/api/news/${newsId}/content`);
   return data;
 }
 
@@ -193,6 +189,96 @@ export async function addRadarKeyword(keyword: string): Promise<void> {
 
 export async function removeRadarKeyword(keyword: string): Promise<void> {
   await api.delete(`/api/user/radar/${encodeURIComponent(keyword)}`);
+}
+
+/* ─── 趋势面板 ─── */
+import type {
+  TrendingWord, TrendTheme, Topic, CategoryInfo, HourlySource, HourlyCat,
+  OverviewKeyword, CompareSeries, ThemePerspectiveRelated,
+} from '../components/trending/types';
+
+export async function getTrendingKeywords(hours: number): Promise<{ trending?: TrendingWord[]; dropped?: string[] }> {
+  const { data } = await api.get('/api/news/trending', { params: { hours } });
+  return data;
+}
+
+export async function getTrendingThemes(hours: number): Promise<{ themes?: TrendTheme[] }> {
+  const { data } = await api.get('/api/news/trending/themes', { params: { hours } });
+  return data;
+}
+
+export async function getTrendingTopics(hours: number): Promise<{ topics?: Topic[] }> {
+  const { data } = await api.get('/api/news/trending/topics', { params: { hours } });
+  return data;
+}
+
+export async function getTrendingCategories(hours: number): Promise<{ categories?: CategoryInfo[] }> {
+  const { data } = await api.get('/api/news/trending/categories', { params: { hours } });
+  return data;
+}
+
+export async function getTrendingHourly(hours: number): Promise<{ sources?: HourlySource[]; categories?: HourlyCat[] }> {
+  const { data } = await api.get('/api/news/trending/hourly', { params: { hours } });
+  return data;
+}
+
+export async function getTrendingOverview(hours: number): Promise<{ overview?: string | null; keywords?: OverviewKeyword[]; generated_at?: string }> {
+  const { data } = await api.get('/api/news/trending/overview', { params: { hours } });
+  return data;
+}
+
+export async function getTrendingCompare(keywords: string[], hours: number): Promise<{ series?: CompareSeries[] }> {
+  const { data } = await api.get('/api/news/trending/compare', { params: { keywords: keywords.join(','), hours } });
+  return data;
+}
+
+export async function getRadarRanks(): Promise<{ ranks?: { rank: number; service: string }[] }> {
+  const { data } = await api.get('/api/news/trending/radar');
+  return data;
+}
+
+export async function getTrendingInsight(keyword: string, hours: number): Promise<{ insight?: string; error?: string }> {
+  const { data } = await api.post('/api/ai/trending/insight', { keyword, hours });
+  return data;
+}
+
+export async function getThemePerspectives(keyword: string, hours: number): Promise<{ perspective?: string; related?: ThemePerspectiveRelated[]; generated_at?: string }> {
+  const { data } = await api.get('/api/news/trending/theme-perspectives', { params: { keyword, hours } });
+  return data;
+}
+
+/* ─── 用户设置 / 摘要 ─── */
+export async function getConfig(): Promise<{ turnstileSiteKey?: string; vapidPublicKey?: string }> {
+  const { data } = await api.get('/api/config');
+  return data;
+}
+
+export async function regenerateDigest(): Promise<{ digest?: import('../types').DailyDigest }> {
+  const { data } = await api.post('/api/ai/digest/generate');
+  return data;
+}
+
+export async function getUserDigest(): Promise<{ receive_digest?: boolean }> {
+  const { data } = await api.get('/api/user/digest');
+  return data;
+}
+
+export async function toggleUserDigest(): Promise<{ receive_digest?: boolean }> {
+  const { data } = await api.post('/api/user/digest');
+  return data;
+}
+
+export async function subscribePush(body: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void> {
+  await api.post('/api/user/push/subscribe', body);
+}
+
+export async function unsubscribePush(endpoint: string): Promise<void> {
+  await api.delete('/api/user/push/unsubscribe', { data: { endpoint } });
+}
+
+export async function getRecommendations(limit = 20): Promise<{ recommendations?: NewsItem[] }> {
+  const { data } = await api.get('/api/user/recommendations', { params: { limit } });
+  return data;
 }
 
 export default api;

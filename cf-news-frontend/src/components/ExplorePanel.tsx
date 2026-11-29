@@ -12,6 +12,7 @@ import {
   removeReadLater,
 } from '../api/client';
 import { formatTime } from '../utils/newsFormat';
+import { Icon, type IconName } from './trending/icons';
 
 type Tab = 'timeline' | 'map' | 'radar' | 'later' | 'fresh';
 
@@ -26,45 +27,8 @@ interface Props {
   onAuthRequired: () => void;
 }
 
-
 /* ═══════════════════════════════════════════════════════
-   SVG 图标库（与 NewsDetailModal 一致的 stroke/fill 风格）
-   ═══════════════════════════════════════════════════════ */
-
-const iconPaths = {
-  clock: { d: ['M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z'] },
-  pin: { d: ['M15 10.5a3 3 0 11-6 0 3 3 0 016 0z', 'M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z'] },
-  signal: { d: ['M9.348 14.651a3.75 3.75 0 010-5.303m5.304 0a3.75 3.75 0 010 5.303m-7.425 2.122a6.75 6.75 0 010-9.546m9.546 0a6.75 6.75 0 010 9.546M5.106 18.894c-3.808-3.808-3.808-9.98 0-13.789m13.788 0c3.808 3.808 3.808 9.981 0 13.79M12 12h.008v.007H12V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z'] },
-  bookmark: { d: ['M17.593 3.322c-1.1.128-1.907 1.077-1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z'] },
-  sparkle: { d: ['M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z'], fill: true },
-  close: { d: ['M6 6l12 12M18 6L6 18'] },
-  search: { d: ['M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z'] },
-  folder: { d: ['M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z'] },
-  bell: { d: ['M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0'] },
-} satisfies Record<string, { d: string[]; fill?: boolean }>;
-
-function Icon({ name, className = 'h-3.5 w-3.5', filled }: { name: keyof typeof iconPaths; className?: string; filled?: boolean }) {
-  const cfg = iconPaths[name];
-  const isFilled = filled ?? ('fill' in cfg ? cfg.fill : false);
-  return (
-    <svg
-      className={`shrink-0 ${className}`}
-      viewBox="0 0 24 24"
-      fill={isFilled ? 'currentColor' : 'none'}
-      stroke={isFilled ? 'none' : 'currentColor'}
-      strokeWidth={isFilled ? undefined : 1.8}
-      strokeLinecap={isFilled ? undefined : 'round'}
-      strokeLinejoin={isFilled ? undefined : 'round'}
-      aria-hidden="true"
-    >
-      {cfg.d.map((path, i) => <path key={i} d={path} />)}
-    </svg>
-  );
-}
-
-
-/* ═══════════════════════════════════════════════════════
-   Skeleton / EmptyState / ArticleRow
+   Skeleton / EmptyState / ArticleRow / TabBody
    ═══════════════════════════════════════════════════════ */
 
 function Skeleton({ className = '' }: { className?: string }) {
@@ -117,7 +81,7 @@ function ListSkeleton({ count = 3 }: { count?: number }) {
   );
 }
 
-function EmptyState({ icon, title, hint }: { icon: keyof typeof iconPaths; title: string; hint?: string }) {
+function EmptyState({ icon, title, hint }: { icon: IconName; title: string; hint?: string }) {
   return (
     <div className="flex flex-col items-center justify-center py-12 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-400">
@@ -146,6 +110,29 @@ function ArticleRow({ item, onSelect, action }: { item: NewsItem; onSelect: (ite
   );
 }
 
+/** 各 Tab 共用的「加载中 / 空 / 列表」三态 */
+function TabBody({ loading, isEmpty, skeleton, empty, children }: { loading: boolean; isEmpty: boolean; skeleton: ReactNode; empty: ReactNode; children: ReactNode }) {
+  if (loading) return <>{skeleton}</>;
+  if (isEmpty) return <>{empty}</>;
+  return <>{children}</>;
+}
+
+/** 加载 / 提示文案状态，5 个 Tab 共用（同屏只显示一个 Tab） */
+function useTabResource() {
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState('');
+  async function load<T>(fetcher: () => Promise<T>, errorMsg: string, apply: (data: T) => void) {
+    setLoading(true);
+    try {
+      apply(await fetcher());
+    } catch {
+      setMessage(errorMsg);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return { loading, message, setMessage, load };
+}
 
 /* ═══════════════════════════════════════════════════════
    Tab 配置 / 阶段辅助函数
@@ -171,7 +158,6 @@ function stageLabel(stage: string) {
   return '进展';
 }
 
-
 /* ═══════════════════════════════════════════════════════
    主组件
    ═══════════════════════════════════════════════════════ */
@@ -186,10 +172,25 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
   const [radarKeywords, setRadarKeywords] = useState<{ id: number; keyword: string; created_at: string }[]>([]);
   const [laterItems, setLaterItems] = useState<NewsItem[]>([]);
   const [freshItems, setFreshItems] = useState<NewsItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('');
+  const { loading, message, setMessage, load } = useTabResource();
 
   const excludedCategories = useMemo(() => activeCategory && activeCategory !== 'all' ? [activeCategory] : ['tech', 'ai'], [activeCategory]);
+
+  const loadTimeline = (kw = keyword) => load(
+    () => getTimeline(kw || undefined, kw ? 168 : 48),
+    '时间线加载失败',
+    d => setTimeline(d.events || []),
+  );
+  const loadMap = () => load(() => getNewsMap(48), '新闻地图加载失败', d => setRegions(d.regions || []));
+  const loadFresh = () => load(() => getFreshView(excludedCategories, 8), '推荐加载失败', d => setFreshItems(d.recommendations || []));
+  const loadRadar = () => {
+    if (!token) { setMessage('登录后可使用新闻雷达'); return; }
+    return load(() => getRadar(48), '新闻雷达加载失败', d => { setRadarKeywords(d.keywords || []); setRadarAlerts(d.alerts || []); });
+  };
+  const loadLater = () => {
+    if (!token) { setMessage('登录后可使用稍后读'); return; }
+    return load(() => getReadLater(), '稍后读加载失败', setLaterItems);
+  };
 
   /* 打开面板 / 切换 Tab / 搜索词变化时自动加载；
      搜索非空时同步关键词，时间线按 search || keyword 生成 */
@@ -202,69 +203,7 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
     if (tab === 'fresh') loadFresh();
     if (tab === 'radar') loadRadar();
     if (tab === 'later') loadLater();
-  }, [visible, tab, search]);
-
-  async function loadTimeline(nextKeyword = keyword) {
-    setLoading(true);
-    try {
-      const data = await getTimeline(nextKeyword || undefined, nextKeyword ? 168 : 48);
-      setTimeline(data.events || []);
-    } catch {
-      setMessage('时间线加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadMap() {
-    setLoading(true);
-    try {
-      const data = await getNewsMap(48);
-      setRegions(data.regions || []);
-    } catch {
-      setMessage('新闻地图加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadFresh() {
-    setLoading(true);
-    try {
-      const data = await getFreshView(excludedCategories, 8);
-      setFreshItems(data.recommendations || []);
-    } catch {
-      setMessage('推荐加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadRadar() {
-    if (!token) { setMessage('登录后可使用新闻雷达'); return; }
-    setLoading(true);
-    try {
-      const data = await getRadar(48);
-      setRadarKeywords(data.keywords || []);
-      setRadarAlerts(data.alerts || []);
-    } catch {
-      setMessage('新闻雷达加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadLater() {
-    if (!token) { setMessage('登录后可使用稍后读'); return; }
-    setLoading(true);
-    try {
-      setLaterItems(await getReadLater());
-    } catch {
-      setMessage('稍后读加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }
+  }, [visible, tab, search]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleAddRadar() {
     const value = radarInput.trim();
@@ -390,11 +329,12 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
 
                 <div className="text-[11px] text-gray-400">按发布时间倒序排列；没有发布时间时使用抓取时间。</div>
 
-                {loading ? (
-                  <TimelineSkeleton />
-                ) : timeline.length === 0 ? (
-                  <EmptyState icon="search" title="暂无时间线" hint="输入关键词并点击生成，或在页面搜索后打开本面板自动生成" />
-                ) : (
+                <TabBody
+                  loading={loading}
+                  isEmpty={timeline.length === 0}
+                  skeleton={<TimelineSkeleton />}
+                  empty={<EmptyState icon="search" title="暂无时间线" hint="输入关键词并点击生成，或在页面搜索后打开本面板自动生成" />}
+                >
                   <div className="space-y-2">
                     {timeline.map((event, index) => (
                       <div key={event.id} className="flex gap-3">
@@ -410,15 +350,18 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
                       </div>
                     ))}
                   </div>
-                )}
+                </TabBody>
               </div>
             )}
 
             {/* ─── 地图 ─── */}
             {tab === 'map' && (
-              loading ? <MapSkeleton /> : regions.length === 0 ? (
-                <EmptyState icon="pin" title="暂无地图数据" hint="最近 48 小时没有识别到地区分布，稍后再来看看" />
-              ) : (
+              <TabBody
+                loading={loading}
+                isEmpty={regions.length === 0}
+                skeleton={<MapSkeleton />}
+                empty={<EmptyState icon="pin" title="暂无地图数据" hint="最近 48 小时没有识别到地区分布，稍后再来看看" />}
+              >
                 <div className="space-y-3">
                   {sortedRegions.map(region => (
                     <div key={region.code} className="rounded-lg border border-gray-200 bg-white p-3">
@@ -439,7 +382,7 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
                     </div>
                   ))}
                 </div>
-              )
+              </TabBody>
             )}
 
             {/* ─── 雷达 ─── */}
@@ -481,19 +424,22 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
                   </div>
                 )}
 
-                {loading ? (
-                  <ListSkeleton count={3} />
-                ) : radarAlerts.length === 0 ? (
-                  <EmptyState icon="signal" title="暂无命中" hint="添加关注关键词后，这里会显示匹配的最新新闻" />
-                ) : radarAlerts.map(alert => (
-                  <div key={alert.keyword} className="rounded-lg border border-gray-200 bg-white p-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <div className="text-sm font-semibold text-gray-900">{alert.keyword}</div>
-                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-600 ring-1 ring-indigo-100">{alert.count} 条</span>
+                <TabBody
+                  loading={loading}
+                  isEmpty={radarAlerts.length === 0}
+                  skeleton={<ListSkeleton count={3} />}
+                  empty={<EmptyState icon="signal" title="暂无命中" hint="添加关注关键词后，这里会显示匹配的最新新闻" />}
+                >
+                  {radarAlerts.map(alert => (
+                    <div key={alert.keyword} className="rounded-lg border border-gray-200 bg-white p-3">
+                      <div className="mb-2 flex items-center justify-between">
+                        <div className="text-sm font-semibold text-gray-900">{alert.keyword}</div>
+                        <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-600 ring-1 ring-indigo-100">{alert.count} 条</span>
+                      </div>
+                      <div className="space-y-1.5">{alert.articles.map(article => <ArticleRow key={article.id} item={article} onSelect={handleArticleSelect} />)}</div>
                     </div>
-                    <div className="space-y-1.5">{alert.articles.map(article => <ArticleRow key={article.id} item={article} onSelect={handleArticleSelect} />)}</div>
-                  </div>
-                ))}
+                  ))}
+                </TabBody>
               </div>
             )}
 
@@ -501,31 +447,35 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
             {tab === 'later' && (
               !token ? (
                 <button className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-[13px] text-gray-600 hover:border-indigo-200 hover:text-indigo-500" onClick={onAuthRequired}>登录后查看稍后读</button>
-              ) : loading ? (
-                <ListSkeleton count={3} />
-              ) : laterItems.length === 0 ? (
-                <EmptyState icon="folder" title="暂无稍后读" hint="在文章详情页点击收藏，稍后读文章会出现在这里" />
               ) : (
-                <div className="space-y-2">
-                  {laterItems.map(item => (
-                    <ArticleRow
-                      key={item.id}
-                      item={item}
-                      onSelect={handleArticleSelect}
-                      action={<button className="shrink-0 rounded-md px-2 py-1 text-[11px] text-gray-400 hover:bg-gray-100 hover:text-red-500" onClick={() => handleRemoveLater(item.id)}>移出</button>}
-                    />
-                  ))}
-                </div>
+                <TabBody
+                  loading={loading}
+                  isEmpty={laterItems.length === 0}
+                  skeleton={<ListSkeleton count={3} />}
+                  empty={<EmptyState icon="folder" title="暂无稍后读" hint="在文章详情页点击收藏，稍后读文章会出现在这里" />}
+                >
+                  <div className="space-y-2">
+                    {laterItems.map(item => (
+                      <ArticleRow
+                        key={item.id}
+                        item={item}
+                        onSelect={handleArticleSelect}
+                        action={<button className="shrink-0 rounded-md px-2 py-1 text-[11px] text-gray-400 hover:bg-gray-100 hover:text-red-500" onClick={() => handleRemoveLater(item.id)}>移出</button>}
+                      />
+                    ))}
+                  </div>
+                </TabBody>
               )
             )}
 
             {/* ─── 跳出舒适区 ─── */}
             {tab === 'fresh' && (
-              loading ? (
-                <ListSkeleton count={3} />
-              ) : freshItems.length === 0 ? (
-                <EmptyState icon="sparkle" title="暂无推荐" hint="尝试切换分类后重新打开，或稍后再来看看" />
-              ) : (
+              <TabBody
+                loading={loading}
+                isEmpty={freshItems.length === 0}
+                skeleton={<ListSkeleton count={3} />}
+                empty={<EmptyState icon="sparkle" title="暂无推荐" hint="尝试切换分类后重新打开，或稍后再来看看" />}
+              >
                 <div className="space-y-2">
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] text-emerald-700">
                     <div className="flex items-center gap-1.5">
@@ -550,7 +500,7 @@ export default function ExplorePanel({ visible, token, search, activeCategory, o
                     />
                   ))}
                 </div>
-              )
+              </TabBody>
             )}
           </div>
         </div>
