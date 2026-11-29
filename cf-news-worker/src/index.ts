@@ -34,6 +34,7 @@ import {
     NEWS_STALE_MINUTES,
 } from './cronSchedule';
 
+import clipboardRoutes from './routes/clipboard';
 import { handleImageProxy } from './routes/image';
 import { handleScreenshot } from './routes/screenshot';
 import { handleShare } from './routes/share';
@@ -43,6 +44,7 @@ import { newsItems, cronHeartbeat } from './db/schema';
 import { sql, eq } from 'drizzle-orm';
 
 export { ClipboardRoom } from './durable-objects/clipboard';
+export { SecretRoom } from './durable-objects/secretRoom';
 export { CommentsRoom } from './durable-objects/comments';
 export { PipingRoom } from './durable-objects/piping';
 export { BackfillWorkflow } from './workflows/backfillWorkflow';
@@ -103,6 +105,7 @@ app.use('/api/admin/*', async (c, next) => {
 app.route('/api/admin', adminRoutes);
 
 app.route('/api/ai', aiRoutes);
+app.route('/api/clipboard', clipboardRoutes);
 app.route('/api', operationRoutes);
 
 import ttsRoutes from './routes/tts';

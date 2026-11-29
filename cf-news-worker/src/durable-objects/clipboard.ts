@@ -9,6 +9,8 @@ interface ClipboardMessage {
     sender?: string;
     deviceId?: string;
     transport?: 'wss' | 'http';
+    /** 定向投递：只发给这台设备（不发给自己和其他设备） */
+    targetDeviceId?: string;
     // file transfer fields
     transferId?: string;
     fileName?: string;
@@ -147,6 +149,11 @@ export class ClipboardRoom {
                     return;
                 }
                 if (msg.type) {
+                    // 定向投递：指定目标设备时只投给那台，避免覆盖其他设备剪贴板
+                    if (msg.targetDeviceId && (msg.type === 'text' || msg.type === 'image')) {
+                        this.sendToDevice(info.userId, msg.targetDeviceId, msg);
+                        return;
+                    }
                     this.broadcast(server, info, msg);
                 }
             } catch (e) {

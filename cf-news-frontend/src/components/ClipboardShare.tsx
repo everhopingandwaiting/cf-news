@@ -3,7 +3,7 @@ import {
     loadHistory, appendHistory, clearHistory,
     loadRichHistory, appendRichHistory, loadTrustedDevices, saveTrustedDevices,
     loadTransport, saveTransport, loadPrivateMode, savePrivateMode,
-    loadAutoAccept, saveAutoAccept, removeTextHistory,
+    loadAutoAccept, saveAutoAccept, removeTextHistory, togglePinHistory,
 } from '../utils/clipboard';
 import { compressImage } from '../utils/image';
 import type { ClipboardTransport } from '../utils/clipboard';
@@ -14,6 +14,9 @@ import FileSharingSection from './clipboard/FileSharingSection';
 import DeviceSecuritySection from './clipboard/DeviceSecuritySection';
 import ImagePreviewModal from './clipboard/ImagePreviewModal';
 import IncomingOfferModal from './clipboard/IncomingOfferModal';
+import SecretDropSection from './clipboard/SecretDropSection';
+import LinkInsightSection from './clipboard/LinkInsightSection';
+import { createPairLink } from '../api/clipboard';
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 
@@ -21,7 +24,7 @@ export default function ClipboardShare({
     visible, onClose, userId, text, images, connected, connecting, pendingCount, deviceName,
     onSendText, onSendImage, onSyncClipboard, onClearImages,
     incomingOffers, fileTransfers, devices, currentDeviceId,
-    onSendFile, onAcceptFile, onRejectFile, onCancelFile, onRetryFile,
+    onSendFile, onAcceptFile, onRejectFile, onCancelFile, onRetryFile, onSendTextDirect,
 }: ClipboardShareProps) {
     const [status, setStatus] = useState('');
     const [previewImg, setPreviewImg] = useState<string | null>(null);
@@ -33,6 +36,7 @@ export default function ClipboardShare({
     const [privateMode, setPrivateMode] = useState(() => loadPrivateMode(userId));
     const [autoAccept, setAutoAccept] = useState(() => loadAutoAccept(userId));
     const [, setHistoryVersion] = useState(0);
+    const [pairLink, setPairLink] = useState('');
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [autoAcceptRemaining, setAutoAcceptRemaining] = useState<number>(0);
 
@@ -245,6 +249,11 @@ export default function ClipboardShare({
         })();
     }
 
+    function handleTogglePin(id: string) {
+        togglePinHistory(userId, id);
+        setHistoryVersion(v => v + 1);
+    }
+
     function handleToggleTrustedDevice(deviceId: string) {
         setTrustedDevices(prev => prev.includes(deviceId) ? prev.filter(id => id !== deviceId) : [...prev, deviceId]);
     }
@@ -267,7 +276,7 @@ export default function ClipboardShare({
                             <span className="text-[11px] text-amber-500 font-medium">{pendingCount} 待发送</span>
                         )}
                         {status && <span className="text-[11px] text-gray-400">{status}</span>}
-                        <button className="w-7 h-7 rounded-full bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600 transition flex items-center justify-center text-sm" onClick={onClose}>✕</button>
+                        <button className="w-7 h-7 rounded-full bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600 transition flex items-center justify-center text-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-400" onClick={onClose} aria-label="关闭">✕</button>
                     </div>
                 </div>
 
@@ -301,7 +310,41 @@ export default function ClipboardShare({
                         onSelectHistory={(content) => { onSendText(content); setShowHistory(false); }}
                         onCopyHistory={handleCopyHistory}
                         onDeleteHistory={handleDeleteHistory}
+                        devices={devices}
+                        onSendToDevice={(content, deviceId) => onSendTextDirect(content, deviceId)}
+                        onTogglePin={handleTogglePin}
                     />
+
+                    <SecretDropSection text={text} onStatus={setStatus} onUseText={(v) => onSendText(v)} />
+                    <LinkInsightSection onStatus={setStatus} onUseText={(v) => onSendText(v)} />
+
+                    <div className="bg-gray-50/50 border border-gray-200 rounded-xl p-3.5 mb-3">
+                        <div className="flex items-center justify-between">
+                            <h3 className="text-[13px] font-medium text-gray-700">📱 另一台设备登录</h3>
+                            <button
+                                className="text-[11px] text-gray-400 hover:text-indigo-500 transition"
+                                onClick={async () => {
+                                    try {
+                                        const { url } = await createPairLink();
+                                        setPairLink(url);
+                                        navigator.clipboard.writeText(url).catch(() => {});
+                                        setStatus('配对链接已复制，10 分钟内有效');
+                                    } catch { setStatus('生成配对链接失败'); }
+                                }}
+                            >
+                                生成链接
+                            </button>
+                        </div>
+                        {pairLink && (
+                            <input
+                                readOnly
+                                className="mt-2 w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-[10px] text-gray-500"
+                                value={pairLink}
+                                onFocus={e => e.currentTarget.select()}
+                            />
+                        )}
+                        <p className="text-[10px] text-gray-400 mt-1">链接 10 分钟内有效，只能登录一次；不确定来源时不要转发。</p>
+                    </div>
 
                     <ImageSharingSection
                         images={images}

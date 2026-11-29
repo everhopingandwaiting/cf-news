@@ -23,6 +23,11 @@ class_name = "CommentsRoom"
 name = "PIPING"
 class_name = "PipingRoom"
 
+# Durable Object - 一次性取件码（全局单实例，存密文）
+[[durable_objects.bindings]]
+name = "CLIPBOARD_SECRETS"
+class_name = "SecretRoom"
+
 [vars]
 NEWS_FETCH_INTERVAL = "3600"
 TURNSTILE_SITE_KEY = "test-site-key"
@@ -38,3 +43,7 @@ new_sqlite_classes = ["CommentsRoom"]
 [[migrations]]
 tag = "v3"
 new_sqlite_classes = ["PipingRoom"]
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["SecretRoom"]

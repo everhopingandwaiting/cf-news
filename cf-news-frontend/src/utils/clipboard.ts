@@ -8,6 +8,8 @@ export interface ClipboardHistoryItem {
     data?: string;
     mime?: string;
     fileName?: string;
+    /** 置顶：列表里始终排在最前 */
+    pinned?: boolean;
     fileSize?: number;
     createdAt: number;
 }
@@ -100,6 +102,11 @@ export function removeTextHistory(userId: string, text: string) {
     saveHistory(userId, loadHistory(userId).filter(h => normalizeHistoryText(h) !== normalized));
     const richHistory = loadRichHistory(userId).filter(h => h.type !== 'text' || normalizeHistoryText(h.content) !== normalized);
     try { localStorage.setItem(richHistoryKey(userId), JSON.stringify(richHistory.slice(0, MAX_HISTORY))); } catch {}
+}
+
+export function togglePinHistory(userId: string, id: string) {
+    const history = loadRichHistory(userId).map(h => (h.id === id ? { ...h, pinned: !h.pinned } : h));
+    try { localStorage.setItem(richHistoryKey(userId), JSON.stringify(history.slice(0, MAX_HISTORY))); } catch {}
 }
 
 export function loadTrustedDevices(userId: string): string[] {

@@ -6,6 +6,8 @@ export interface Bindings {
     AI: any;
     VECTORIZE: VectorizeIndex;
     CLIPBOARD: DurableObjectNamespace;
+    /** 一次性取件码：全局单实例，存密文（见 durable-objects/secretRoom.ts） */
+    CLIPBOARD_SECRETS: DurableObjectNamespace;
     COMMENTS: DurableObjectNamespace;
     PIPING: DurableObjectNamespace;
     EMAIL: SendEmail;
@@ -87,19 +89,7 @@ export interface NewsItem {
     source_name?: string;
 }
 
-export interface UserFavorite {
-    id: number;
-    user_id: number;
-    news_id: number;
-    created_at: string;
-}
 
-export interface UserReadHistory {
-    id: number;
-    user_id: number;
-    news_id: number;
-    read_at: string;
-}
 
 export interface JWTPayload {
     sub: number;

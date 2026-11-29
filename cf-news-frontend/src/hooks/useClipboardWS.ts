@@ -57,6 +57,8 @@ interface ClipboardMsg {
     mime?: string;
     sender?: string;
     deviceId?: string;
+    /** 定向投递目标设备（不带则广播） */
+    targetDeviceId?: string;
     transport?: ClipboardTransport;
     transferId?: string;
     fileName?: string;
@@ -495,13 +497,17 @@ export function useClipboardWS(token: string, panelOpen: boolean) {
     }, [incomingOffers, safeSend]);
 
     const clearNewDataFlag = useCallback(() => { setHasNewData(false); }, []);
-    const sendText = useCallback((content: string) => {
+    // targetDeviceId：定向投递，只发给指定设备（不带则广播给其他设备）
+    const sendText = useCallback((content: string, targetDeviceId?: string) => {
         setText(content);
         clearDebounce();
-        debounceRef.current = setTimeout(() => safeSend({ type: 'text', content, sender: deviceNameRef.current }), DEBOUNCE_MS);
+        debounceRef.current = setTimeout(
+            () => safeSend({ type: 'text', content, sender: deviceNameRef.current, targetDeviceId }),
+            DEBOUNCE_MS,
+        );
     }, [clearDebounce, safeSend]);
-    const sendImage = useCallback((data: string, mime: string) => {
-        safeSend({ type: 'image', data, mime, sender: deviceNameRef.current });
+    const sendImage = useCallback((data: string, mime: string, targetDeviceId?: string) => {
+        safeSend({ type: 'image', data, mime, sender: deviceNameRef.current, targetDeviceId });
         setImages(prev => {
             const next = [...prev, { data, mime, sender: deviceNameRef.current }].slice(-MAX_CACHED_IMAGES);
             dbSet(ukeys.images, next);

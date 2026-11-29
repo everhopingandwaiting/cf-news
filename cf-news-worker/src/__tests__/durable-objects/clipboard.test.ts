@@ -79,6 +79,20 @@ describe('ClipboardRoom', () => {
     expect(jsonSent(a).filter(m => m.type === 'text')).toHaveLength(0);
   });
 
+  it('delivers text only to the target device when targetDeviceId is set', async () => {
+    const room = makeRoom();
+    const a = await connect(room, 'A');
+    const b = await connect(room, 'B');
+    const c = await connect(room, 'C');
+
+    emit(a, 'message', JSON.stringify({ type: 'text', content: 'just-b', targetDeviceId: 'B' }));
+
+    const textsOf = (srv: MockWsServer) => jsonSent(srv).filter(m => m.type === 'text').map(m => m.content);
+    expect(textsOf(b)).toEqual(['just-b']);
+    expect(textsOf(c)).toEqual([]);
+    expect(textsOf(a)).toEqual([]);
+  });
+
   it('does not broadcast between devices with the same deviceId', async () => {
     const room = makeRoom();
     const a1 = await connect(room, 'X');

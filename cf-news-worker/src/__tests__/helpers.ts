@@ -17,11 +17,37 @@ import operationsRoutes from '../routes/operations';
 import trendingRoutes from '../routes/trending';
 import adminRoutes from '../routes/admin';
 import aiRoutes from '../routes/ai';
+import clipboardRoutes from '../routes/clipboard';
+import { SecretRoom } from '../durable-objects/secretRoom';
 import {
     FETCH_CRON,
     FETCH_HEARTBEAT_STALE_MINUTES,
     NEWS_STALE_MINUTES,
 } from '../cronSchedule';
+
+
+/** 取件码 DO 的内存版：路由测试要真实走 put/take 语义（含"读出即删"）。 */
+function makeSecretNamespace() {
+  const data = new Map<string, any>();
+  let alarm: number | null = null;
+  const storage = {
+    put: async (k: string, v: any) => { data.set(k, v); },
+    get: async (k: string) => (data.has(k) ? data.get(k) : null),
+    delete: async (k: string) => { data.delete(k); },
+    list: async (opts?: { prefix?: string }) => {
+      const prefix = opts?.prefix ?? '';
+      return new Map(Array.from(data.entries()).filter(([k]) => k.startsWith(prefix)));
+    },
+    setAlarm: async (ms: number) => { alarm = ms; },
+    getAlarm: async () => alarm,
+  };
+  const room = new SecretRoom({ storage } as any, {});
+  return {
+    idFromName: (name: string) => name,
+    // 真实 DO stub 接受 (string|Request, init)；路由里会传字符串 URL
+    get: () => ({ fetch: (input: any, init?: any) => room.fetch(input instanceof Request ? input : new Request(input, init)) }),
+  };
+}
 
 export const MOCK_ENV: Record<string, any> = {
   JWT_SECRET: 'test-jwt-secret',
@@ -50,6 +76,7 @@ export const MOCK_ENV: Record<string, any> = {
     query: async () => ({ results: [] }),
     search: async () => ({ chunks: [] }),
   },
+  CLIPBOARD_SECRETS: makeSecretNamespace(),
   DB: null as any,
   VECTORIZE: { query: async () => [], upsert: async () => {} },
   R2_IMAGES: {
@@ -99,6 +126,7 @@ export function buildTestApp() {
   app.route('/api/admin', adminRoutes);
 
   app.route('/api/ai', aiRoutes);
+  app.route('/api/clipboard', clipboardRoutes);
   app.get('/api/health', (c) => c.json({ ok: true }));
   app.get('/api/health/feed', async (c) => {
     const db = getDb(c.env as { DB: D1Database });

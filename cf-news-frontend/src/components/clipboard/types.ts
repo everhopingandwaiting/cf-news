@@ -46,6 +46,8 @@ export interface ClipboardShareProps {
     pendingCount: number;
     deviceName: string;
     onSendText: (content: string) => void;
+    /** 定向发送：只发给指定设备（扫码配对的另一台手机等） */
+    onSendTextDirect: (content: string, deviceId: string) => void;
     onSendImage: (data: string, mime: string) => void;
     onSyncClipboard: (content: string) => void;
     onClearImages: () => void;
