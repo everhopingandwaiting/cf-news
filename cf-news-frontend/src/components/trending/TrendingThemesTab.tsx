@@ -65,8 +65,10 @@ export default function TrendingThemesTab({ themes, themeLoading, fetchKeywordAr
                             </div>
                         </div>
                         <div className="shrink-0 text-right">
-                            <div className={`text-[12px] font-semibold ${theme.status === 'rising' ? 'text-red-500' : theme.status === 'falling' ? 'text-emerald-600' : 'text-gray-500'}`}>
-                                {theme.status === 'rising' ? '上升' : theme.status === 'falling' ? '回落' : '平稳'} {theme.change_pct > 0 ? '+' : ''}{theme.change_pct}%
+                            <div className={`text-[12px] font-semibold ${theme.previous > 0 && theme.latest > 0 ? (theme.status === 'rising' ? 'text-red-500' : theme.status === 'falling' ? 'text-emerald-600' : 'text-gray-500') : 'text-gray-400'}`}>
+                                {theme.previous > 0 && theme.latest > 0
+                                    ? `${theme.status === 'rising' ? '上升' : theme.status === 'falling' ? '回落' : '平稳'} ${theme.change_pct > 0 ? '+' : ''}${theme.change_pct}%`
+                                    : theme.previous > 0 ? '本时段暂无新增' : '新上榜'}
                             </div>
                             <div className="text-[10px] text-gray-400">{theme.total} 热度</div>
                         </div>
