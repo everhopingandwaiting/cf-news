@@ -19,7 +19,12 @@ Sync text and images across your devices in real-time. Works on desktop and mobi
 - **Auto-open panel** — Panel opens automatically when data arrives from another device
 - **File transfer** — Choose HTTP streaming for files up to 100MB, or WSS chunking for large files. Supports drag & drop, live speed, cancel, trusted-device auto-accept, and an optional auto-accept switch. WSS transfers resume from the last delivered chunk after a reconnect (up to 3 automatic retries, then a manual retry). Unanswered offers expire in 30s; a receiver waits 15s for the sender to start. Data is relayed in-memory only — never persisted on the server
 - **Device controls** — Online devices, trusted devices, private mode, and temporary text handoff links
-- **Secure** — WSS encrypted, data only flows between your devices, not stored on server
+- **Targeted send** — Pick one device instead of broadcasting to all (multi-device accounts)
+- **One-time pickup codes** — Drop text for another device and get an 8-char code plus a 10-minute self-destruct timer; the receiving device decrypts locally with AES-GCM (the key never leaves the browser)
+- **Link insight** — Paste any URL: the server extracts the article text, returns an AI summary and related news from the site
+- **Pairing link** — Log a second device in with a 10-minute link instead of typing your password
+- **Pinned & searchable history** — Pin frequent snippets and filter history as you type
+- **Secure** — WSS encrypted, data only flows between your devices, not stored on server (only the encrypted pickup payload is kept in Durable Object storage until it expires)
 
 ### News Q&A
 
@@ -439,6 +444,10 @@ cf-news/
 | DELETE | `/api/user/push/unsubscribe` | Unsubscribe from push notifications |
 | POST | `/api/illustrate-stock/:newsId` | Auto-fill a single image-less news item with a Pixabay illustration |
 | POST | `/api/illustrate-stock` | Batch-fill image-less news (default 10, max 20; body `{limit}`) |
+| POST | `/api/clipboard/secret` | Create a one-time pickup code (AES-GCM payload, 1–60 min TTL) |
+| POST | `/api/clipboard/secret/take` | Redeem a pickup code once (410 when expired, 404 when unknown) |
+| POST | `/api/clipboard/pair` | Issue a 10-minute login link for a second device |
+| POST | `/api/clipboard/link-insight` | Extract an arbitrary URL and return an AI summary + related site news (6h cache) |
 
 ### Admin (Bearer token, admin user only)
 
