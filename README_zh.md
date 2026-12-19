@@ -185,10 +185,10 @@ NVIDIA_API_KEY=你的NVIDIA密钥
 MANGO_API_KEY=你的Mango密钥
 GROQ_API_KEY=你的Groq密钥
 FREEMODEL_API_KEY=你的Freemodel密钥
-ORCAROUTER_API_KEY=你的OrcaRouter密钥  # 从 orcarouter.ai 获取（聚合 API：Claude/GPT/Gemini/DeepSeek/Qwen；含免费模型）
+ORCAROUTER_API_KEY=你的OrcaRouter密钥  # 从 orcarouter.ai 获取——供应商链中已停用（密钥失效），配置新密钥可重新启用
 ZHIPU_API_KEY=你的智谱密钥           # 从 open.bigmodel.cn 获取（GLM 免费模型：glm-4.7-flash / glm-4-flash-250414）
 SENSENOVA_API_KEY=你的商汤密钥           # 从 platform.sensenova.cn 获取（token.sensenova.cn/v1：DeepSeek/SenseChat 模型）
-KILO_API_KEY=你的Kilo密钥              # 从 kilo.ai 获取（Kilo AI 网关，OpenAI 兼容；kilo-auto/free = 免费自动路由模型池）
+KILO_API_KEY=你的Kilo密钥              # 从 kilo.ai 获取——供应商链中已停用（密钥失效），配置新密钥可重新启用
 TURNSTILE_SECRET=你的Turnstile密钥       # 从 CF 面板获取
 TURNSTILE_SITE_KEY=0x4AAAA...             # 从 CF 面板获取
 PIXABAY_API_KEY=你的Pixabay密钥            # 从 pixabay.com/api/docs 免费获取

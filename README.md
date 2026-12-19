@@ -194,10 +194,10 @@ NVIDIA_API_KEY=your-nvidia-key
 MANGO_API_KEY=your-mango-key
 GROQ_API_KEY=your-groq-key
 FREEMODEL_API_KEY=your-freemodel-key
-ORCAROUTER_API_KEY=your-orcarouter-key   # from orcarouter.ai (aggregated API: Claude/GPT/Gemini/DeepSeek/Qwen; free models included)
+ORCAROUTER_API_KEY=your-orcarouter-key   # from orcarouter.ai — currently disabled in provider chain (key invalid); set a fresh key to re-enable
 ZHIPU_API_KEY=your-zhipu-key             # from open.bigmodel.cn (Zhipu GLM free models: glm-4.7-flash / glm-4-flash-250414)
 SENSENOVA_API_KEY=your-sensenova-key       # from platform.sensenova.cn (token.sensenova.cn/v1: DeepSeek/SenseChat models)
-KILO_API_KEY=your-kilo-key                # from kilo.ai — Kilo AI Gateway (OpenAI-compatible; kilo-auto/free = free auto-routed models)
+KILO_API_KEY=your-kilo-key                # from kilo.ai — currently disabled in provider chain (key invalid); set a fresh key to re-enable
 TURNSTILE_SECRET=your-turnstile-secret    # from dashboard
 TURNSTILE_SITE_KEY=0x4AAAA...            # from dashboard
 PIXABAY_API_KEY=your-pixabay-key          # from pixabay.com/api/docs (free)
