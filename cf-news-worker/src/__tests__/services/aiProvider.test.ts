@@ -312,9 +312,11 @@ describe('aiProvider direct calls', () => {
     expect(log.success).toBe(1);
   });
   it('keyless provider (empty api_key_env) is usable and sends no Authorization header', async () => {
-    // migration 040：zen 免费档免鉴权，api_key_env='' 不得被 getProviderInfo 拦掉
-    const info = await getProviderInfo(makeEnv(), 'zen');
-    expect(info).toEqual({ base_url: 'https://opencode.ai/zen/v1', api_key: '' });
+    // zen 已随 migration 042 删除；自建一行 keyless provider 验证免鉴权通路仍在
+    db.prepare(`INSERT OR REPLACE INTO providers (name, base_url, api_key_env, priority, enabled)
+      VALUES ('keyless', 'https://keyless.example/v1', '', 50, 1)`).run();
+    const info = await getProviderInfo(makeEnv(), 'keyless');
+    expect(info).toEqual({ base_url: 'https://keyless.example/v1', api_key: '' });
 
     const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(
       JSON.stringify({ choices: [{ message: { content: 'hi' } }] }),
@@ -322,7 +324,7 @@ describe('aiProvider direct calls', () => {
     ));
     vi.stubGlobal('fetch', fetchMock);
 
-    const out = await doOpenAICompat(makeEnv(), 'zen', info!.base_url, info!.api_key, 'big-pickle', [{ role: 'user', content: 'hi' }]);
+    const out = await doOpenAICompat(makeEnv(), 'keyless', info!.base_url, info!.api_key, 'any-model', [{ role: 'user', content: 'hi' }]);
     expect(out).toBe('hi');
     const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>;
     expect(headers.Authorization).toBeUndefined();

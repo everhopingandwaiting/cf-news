@@ -24,23 +24,45 @@ function computeHash(text: string): string {
 }
 
 async function checkByHash(env: Bindings, hash: string): Promise<boolean> {
-    const db = getDb(env);
-    const existing = await db.select({ id: newsItems.id })
-        .from(newsItems)
-        .where(sql`dedup_hash = ${hash} AND is_deleted = 0`)
-        .limit(1)
-        .get();
-    if (existing) return true;
+    // 读失败必须放行（fail-open）：D1 读配额耗尽时若在这里抛错，整个抓取轮次
+    // 全部 failed、新闻停更（2026-12 事故）。URL 的 ON CONFLICT(url) 仍能在
+    // 写侧兜底去重，重复条目最多多写一次 UPDATE。
+    //
+    // INDEXED BY 必须保留：无 ANALYZE 统计时 D1 的查询计划器会选
+    // idx_news_items_sort(is_deleted=?)（实测 EXPLAIN，等值条件全被忽略），
+    // 每次查询全索引扫一遍 news_items——这是 2026-12 每日 3000 万行读、
+    // 00:00 UTC 配额重置后 2.5 小时内被打穿的根因（analytics 实证：
+    // archive 侧 19-31M/天、main 侧 9-24M/天，全部集中在抓取窗口）。
+    let db;
+    try {
+        db = getDb(env);
+    } catch {
+        return false;
+    }
+    try {
+        const mainHit = await db.all<{ id: number }>(sql`
+            SELECT id FROM news_items INDEXED BY idx_news_dedup_hash
+            WHERE dedup_hash = ${hash} AND is_deleted = 0 LIMIT 1
+        `);
+        if (mainHit.length > 0) return true;
+    } catch (e) {
+        console.error('dedup: main hash check skipped:', e);
+        return false;
+    }
     // 冷热分库：老文章被驱逐后 hash 只在归档侧——新条目（主库 miss）才多这一次探测；
     // 热库命中仍零额外开销。
     const arch = getArchiveDb(env);
     if (arch) {
-        const archived = await arch.select({ id: newsItems.id })
-            .from(newsItems)
-            .where(sql`dedup_hash = ${hash} AND is_deleted = 0`)
-            .limit(1)
-            .get();
-        if (archived) return true;
+        try {
+            const archived = await arch.all<{ id: number }>(sql`
+                SELECT id FROM news_items INDEXED BY idx_news_dedup_hash
+                WHERE dedup_hash = ${hash} AND is_deleted = 0 LIMIT 1
+            `);
+            if (archived.length > 0) return true;
+        } catch (e) {
+            console.error('dedup: archive hash check skipped:', e);
+            return false;
+        }
     }
     return false;
 }
