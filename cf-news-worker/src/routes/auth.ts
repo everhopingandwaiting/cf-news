@@ -30,6 +30,22 @@ async function hashPassword(password: string): Promise<string> {
     return btoa(String.fromCharCode(...new Uint8Array(hash)));
 }
 
+/** 登录读用户：KV 优先。D1 免费档日读配额被打满时，7500 会拒绝按 email 的查询
+ *  （主键点查才有极小概率放行），而 KV 读不消耗 D1 额度。未命中才回退 D1 并播种。
+ *  KV 里只存与 D1 同级别的私有凭证，不外泄（Worker binding）。 */
+async function findUser(c: any, email: string): Promise<any | undefined> {
+    const key = `user:${email.toLowerCase().trim()}`;
+    try {
+        const cached = await c.env.KV.get(key, 'json');
+        if (cached) return cached;
+    } catch { /* KV 不可用则回退 D1 */ }
+    const row = await getDb(c.env).select().from(users).where(eq(users.email, email)).get();
+    if (row) {
+        try { await c.env.KV.put(key, JSON.stringify(row), { expirationTtl: 30 * 24 * 3600 }); } catch { /* best-effort */ }
+    }
+    return row;
+}
+
 /** 签一个 HS256 token。扫码配对等场景需要自定义 exp，所以与登录共用这一份实现。 */
 export async function signToken(payload: JWTPayload, secret: string): Promise<string> {
     const header = { alg: 'HS256', typ: 'JWT' };
@@ -83,20 +99,19 @@ auth.post('/register', async (c) => {
 
     if (!email || !password) return c.json({ error: '邮箱和密码必填' }, 400);
 
-    const db = getDb(c.env);
-    const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).get();
+    const existing = await findUser(c, email);
 
     if (existing) return c.json({ error: '该邮箱已注册' }, 409);
 
     const password_hash = await hashPassword(password);
     const uname = username || email.split('@')[0];
 
-    await db.insert(users).values({ email, password_hash, username: uname, role: 'user' });
-
-    const created = await db.select().from(users).where(eq(users.email, email)).get();
+    const inserted = await getDb(c.env).insert(users)
+        .values({ email, password_hash, username: uname, role: 'user' })
+        .returning({ id: users.id });
 
     const user: User = {
-        id: created!.id,
+        id: inserted[0].id,
         email,
         password_hash,
         username: uname,
@@ -104,6 +119,7 @@ auth.post('/register', async (c) => {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
     };
+    try { await c.env.KV.put(`user:${email.toLowerCase().trim()}`, JSON.stringify(user), { expirationTtl: 30 * 24 * 3600 }); } catch { /* best-effort */ }
 
     const token = await generateJWT(user, c.env.JWT_SECRET);
     return c.json({ message: '注册成功', token, user: { id: user.id, email: user.email, username: user.username, role: user.role } }, 201);
@@ -113,6 +129,7 @@ const LOGIN_LOCK_PREFIX = 'login:fail:';
 const LOGIN_MAX_ATTEMPTS = 5;
 
 auth.post('/login', async (c) => {
+    try {
     const { email, password, turnstileToken } = await c.req.json();
 
     // Best-effort Turnstile (see register): token present => must verify,
@@ -126,24 +143,30 @@ auth.post('/login', async (c) => {
     const lockKey = LOGIN_LOCK_PREFIX + email.toLowerCase().trim();
     const db = getDb(c.env);
 
-    const lockRow = await db.select({ value: appConfig.value })
-        .from(appConfig).where(eq(appConfig.key, lockKey)).get();
-    const failCount = parseInt(lockRow?.value || '0');
+    // 失败计数只是限流，D1 写配额耗尽时不能把登录打成 500
+    let failCount = 0;
+    try {
+        const lockRow = await db.select({ value: appConfig.value })
+            .from(appConfig).where(eq(appConfig.key, lockKey)).get();
+        failCount = parseInt(lockRow?.value || '0');
+    } catch { /* 限流不可用时放行 */ }
     if (failCount >= LOGIN_MAX_ATTEMPTS) {
         return c.json({ error: '登录失败次数过多，请 15 分钟后再试' }, 429);
     }
 
-    const userRow = await db.select().from(users).where(eq(users.email, email)).get();
+    const userRow = await findUser(c, email);
     if (!userRow) return c.json({ error: '邮箱或密码错误' }, 401);
 
     const password_hash = await hashPassword(password);
     if (password_hash !== userRow.password_hash) {
-        await db.insert(appConfig).values({ key: lockKey, value: String(failCount + 1) })
-            .onConflictDoUpdate({ target: appConfig.key, set: { value: String(failCount + 1) } });
+        try {
+            await db.insert(appConfig).values({ key: lockKey, value: String(failCount + 1) })
+                .onConflictDoUpdate({ target: appConfig.key, set: { value: String(failCount + 1) } });
+        } catch { /* 限流写失败不影响本次 401 */ }
         return c.json({ error: '邮箱或密码错误' }, 401);
     }
 
-    await db.delete(appConfig).where(eq(appConfig.key, lockKey));
+    try { await db.delete(appConfig).where(eq(appConfig.key, lockKey)); } catch { /* best-effort */ }
 
     const user: User = {
         id: userRow.id,
@@ -157,6 +180,11 @@ auth.post('/login', async (c) => {
 
     const token = await generateJWT(user, c.env.JWT_SECRET);
     return c.json({ message: '登录成功', token, user: { id: user.id, email: user.email, username: user.username } });
+    } catch (e) {
+        // D1 日读/写配额耗尽时给出可解释的文案，别让前端落到「操作失败」
+        console.error('login failed:', e);
+        return c.json({ error: '服务暂时不可用：数据库额度已用尽，请于 UTC 0 点后重试' }, 503);
+    }
 });
 
 auth.get('/me', async (c) => {

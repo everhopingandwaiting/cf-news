@@ -35,6 +35,9 @@ export interface Bindings {
 export interface NewsQueueMessage {
     type: 'fetch_source' | 'generate_summary' | 'index_news' | 'illustrate_stock' | 'generate_take' | 'generate_entities';
     sourceId?: number;
+    // 随消息携带源配置：queue consumer 不必再读 news_sources——D1 读配额耗尽时
+    // 抓取链唯一还能走通的路（写入不受限）。由 fetchNews 入队时填充。
+    source?: NewsSource;
     skipSummary?: boolean;
     newsId?: number;
     title?: string;

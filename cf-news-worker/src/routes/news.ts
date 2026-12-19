@@ -177,8 +177,14 @@ news.get('/', async (c) => {
                 return { mc, ac };
             }
             if (search) {
-                // 搜索词键空间无界 → 不写 kv_cache（防键表膨胀），靠 60s 边缘缓存去重
-                const [mc, ac] = await Promise.all([countMain(), countArch()]);
+                // 搜索词键空间无界 → 用定长键做 1h 记忆化。此前每次搜索都跑两次全表
+                // COUNT（主库 4.5 万 + 归档 11 万行），是 2026-11-30 日读 5M 配额打满的
+                // 主要放大器；recordEvictSnapshot 会按 news_count:% 前缀一并失效。
+                const qkey = `news_count:q:${search.slice(0, 64)}:${search.length}`;
+                const [mc, ac] = await Promise.all([
+                    remember(db, `${qkey}:main`, 3600, countMain),
+                    remember(db, `${qkey}:arch`, 3600, countArch),
+                ]);
                 return { mc, ac };
             }
             // 结构化过滤（category/source/lang/has_summary）键空间有界 → 10 分钟内只各 COUNT 一次

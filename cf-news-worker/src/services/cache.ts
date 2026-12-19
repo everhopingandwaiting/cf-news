@@ -52,9 +52,10 @@ async function claimRebuild(db: DbClient, key: string): Promise<boolean> {
         );
         return (await getCacheRaw(db, key + ':rebuild'))?.value === token;
     } catch (e) {
-        // 租约不可用（写配额耗尽等）→ 退化为原行为，不能把只读端点卡死
+        // 租约不可用（写配额耗尽等）→ 认为别人正在重建，吃旧值；退化为「抢到」会让
+        // 所有并发请求一起重算全表 COUNT，2026-11-29/30 就是这样打穿日读配额的
         console.error(`remember: rebuild lease skipped (${key}):`, e);
-        return true;
+        return false;
     }
 }
 
@@ -90,8 +91,12 @@ export async function remember<T>(db: DbClient, key: string, ttlSeconds: number,
             }
         }
     } catch (e) {
-        // 缓存读失败不阻断：跳到重算（真实数据的读取在 compute 内）
+        // D1 读配额耗尽时 kv_cache 读不到；有内存旧值就吃旧值，避免每个请求都
+        // 重试全表 COUNT（2026-11-30 连续打穿日读配额的放大器）
         console.error(`remember: cache read skipped (${key}):`, e);
+        if (hit) {
+            try { return JSON.parse(hit.v) as T; } catch { /* 落到重算 */ }
+        }
     }
     const value = await compute();
     const payload = JSON.stringify(value);
@@ -128,11 +133,12 @@ const MEM_CACHE_CAP = 500;
  *  （1 小时 = 24 次全表 COUNT ≈ 100 万行/天，纯粹浪费日读配额） */
 export const NEWS_ACTIVE_COUNT_TTL = 21600;
 
-/** 过滤列表 COUNT 记忆化 TTL：24 小时——category/source/lang/has_summary 组合键空间有界。
- *  每次 COUNT 需扫全库（主库 4.4 万 + 归档 10 万行 + JOIN news_sources），是 2026-11-27
- *  D1 日读 5M 配额被打满的主因之一；驱逐每天已把 news_count:% 标记失效，按需重算即可。
- *  配合 remember 的单飞租约 + TTL 抖动，避免整点全键同时过期引发并发重算风暴。 */
-export const NEWS_FILTERED_COUNT_TTL = 86400;
+/** 过滤列表 COUNT 记忆化 TTL：48 小时——category/source/lang/has_summary 组合键空间有界。
+ *  每次 COUNT 需扫主库全表（实测 LEFT JOIN news_sources 后 6.9 万行/次），是 2026-11-27
+ *  D1 日读 5M 配额被打满的主因之一。驱逐/清理不再 blanket 失效 news_count:%（否则每个
+ *  组合每天都要重扫一次），只靠 TTL 到期重算：每个组合一周最多 3 次全扫，配 ±10% 抖动
+ *  避免整点风暴；代价是总数最多滞后 48h（约 2000 行漂移），可接受。 */
+export const NEWS_FILTERED_COUNT_TTL = 172800;
 /** 分类聚合缓存键：categories/list 的 GROUP BY 结果（固定键，跨 colo 全局去重） */
 export const NEWS_CATEGORIES_KEY = 'news_categories_list';
 /** 分类聚合缓存 TTL：6 小时——GROUP BY 全表扫描，与过滤计数同理 */

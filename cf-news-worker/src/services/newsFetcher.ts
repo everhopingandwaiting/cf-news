@@ -553,54 +553,78 @@ async function processSource(env: Bindings, source: NewsSource, skipSummary: boo
     }
 }
 
+const SOURCES_CACHE_KEY = 'fetch:sources';
+
 export async function fetchNews(env: Bindings, skipSummary = false): Promise<void> {
     console.log('Starting news fetch enqueue...');
     const db = getDb(env);
-    const rows = await db.select({
-        id: newsSources.id,
-        name: newsSources.name,
-        url: newsSources.url,
-        feed_url: newsSources.feed_url,
-        category: newsSources.category,
-        language: newsSources.language,
-        source_type: newsSources.source_type,
-        enabled: newsSources.enabled,
-        sort_order: newsSources.sort_order,
-    })
-        .from(newsSources)
-        .where(sql`enabled = 1`)
-        .orderBy(newsSources.sort_order)
-        .all() as unknown as NewsSource[];
+    let rows: NewsSource[];
+    try {
+        rows = await db.select({
+            id: newsSources.id,
+            name: newsSources.name,
+            url: newsSources.url,
+            feed_url: newsSources.feed_url,
+            category: newsSources.category,
+            language: newsSources.language,
+            source_type: newsSources.source_type,
+            enabled: newsSources.enabled,
+            sort_order: newsSources.sort_order,
+        })
+            .from(newsSources)
+            .where(sql`enabled = 1`)
+            .orderBy(newsSources.sort_order)
+            .all() as unknown as NewsSource[];
+        // 成功读取后写 KV 快照：读配额耗尽时抓取靠它继续入队（见下方 catch）
+        await env.KV.put(SOURCES_CACHE_KEY, JSON.stringify(rows), { expirationTtl: 7 * 24 * 3600 })
+            .catch(e => console.error('Failed to cache source list:', e));
+    } catch (e) {
+        // 读配额耗尽：退回 KV 快照。news_sources 变更低频，7 天 TTL 内的漂移可接受；
+        // 快照也没有就只剩放弃本轮（写侧 INSERT/UPDATE 一直可用）。
+        const cached = await env.KV.get(SOURCES_CACHE_KEY, 'json').catch(() => null) as NewsSource[] | null;
+        if (!cached || cached.length === 0) {
+            console.error('fetchNews: source list read failed and no KV snapshot:', e);
+            return;
+        }
+        rows = cached;
+        console.log(`fetchNews: using KV snapshot of ${rows.length} sources (D1 read failed)`);
+    }
 
     console.log(`Found ${rows.length} enabled sources`);
 
     let enqueued = 0;
     for (const source of rows) {
-        await env.NEWS_QUEUE.send({ type: 'fetch_source', sourceId: source.id, skipSummary });
+        // 源配置随消息走：queue consumer 不再读 news_sources（读配额耗尽时唯一通路）
+        await env.NEWS_QUEUE.send({ type: 'fetch_source', sourceId: source.id, skipSummary, source });
         enqueued++;
     }
 
     console.log(`News fetch enqueued ${enqueued} sources`);
 }
 
-export async function fetchSourceNews(env: Bindings, sourceId: number, skipSummary = false): Promise<number> {
-    const db = getDb(env);
-    const rows = await db.select({
-        id: newsSources.id,
-        name: newsSources.name,
-        url: newsSources.url,
-        feed_url: newsSources.feed_url,
-        category: newsSources.category,
-        language: newsSources.language,
-        source_type: newsSources.source_type,
-        enabled: newsSources.enabled,
-        sort_order: newsSources.sort_order,
-    })
-        .from(newsSources)
-        .where(eq(newsSources.id, sourceId))
-        .all() as unknown as NewsSource[];
+export async function fetchSourceNews(
+    env: Bindings, sourceId: number, skipSummary = false, preloaded?: NewsSource,
+): Promise<number> {
+    let source = preloaded;
+    if (!source) {
+        const db = getDb(env);
+        const rows = await db.select({
+            id: newsSources.id,
+            name: newsSources.name,
+            url: newsSources.url,
+            feed_url: newsSources.feed_url,
+            category: newsSources.category,
+            language: newsSources.language,
+            source_type: newsSources.source_type,
+            enabled: newsSources.enabled,
+            sort_order: newsSources.sort_order,
+        })
+            .from(newsSources)
+            .where(eq(newsSources.id, sourceId))
+            .all() as unknown as NewsSource[];
 
-    const source = rows[0];
+        source = rows[0];
+    }
     if (!source) throw new Error('Source not found');
 
     const saved = await processSource(env, source, skipSummary);

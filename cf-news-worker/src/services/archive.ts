@@ -184,9 +184,15 @@ export async function existsArchivedUrl(env: Bindings, url: string | undefined |
     if (!url) return false;
     const arch = getArchiveDb(env);
     if (!arch) return false;
-    const row = await arch.select({ id: newsItems.id })
-        .from(newsItems).where(eq(newsItems.url, url)).limit(1).get();
-    return !!row;
+    // 读失败放行（fail-open）：同 dedup，主库 ON CONFLICT(url) 写侧兜底
+    try {
+        const row = await arch.select({ id: newsItems.id })
+            .from(newsItems).where(eq(newsItems.url, url)).limit(1).get();
+        return !!row;
+    } catch (e) {
+        console.error('existsArchivedUrl: archive read skipped:', e);
+        return false;
+    }
 }
 
 /**
@@ -432,7 +438,6 @@ async function recordEvictSnapshot(
             await main.run(sql`
                 UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000)}
                 WHERE cache_key IN ('news_items_active_count', 'news_categories_list')
-                   OR cache_key LIKE 'news_count:%'
             `);
         }
     } catch (e) {
@@ -507,7 +512,7 @@ export async function pruneArchive(
         await incrementCache(main, NEWS_ARCHIVE_COUNT_KEY, -pruned, NEWS_ARCHIVE_COUNT_TTL);
         await main.run(sql`
             UPDATE kv_cache SET expires_at = ${Math.floor(Date.now() / 1000)}
-            WHERE cache_key = 'news_categories_list' OR cache_key LIKE 'news_count:%'
+            WHERE cache_key = 'news_categories_list'
         `);
     } catch (e) {
         console.error('pruneArchive: count bookkeeping skipped:', e);

@@ -110,6 +110,25 @@ describe('Auth API', () => {
     expect(status).toBe(401);
   });
 
+  it('POST /api/auth/login - 凭证从 KV 读取，D1 读配额耗尽也不 500', async () => {
+    // 生产 7500 会拒绝 `users WHERE email`，登录必须能只靠 KV 完成
+    const kvRow = {
+      id: 4242, email: 'kvcache@test.com', password_hash: 'not-the-right-hash',
+      username: 'kvcache', role: 'user', created_at: '', updated_at: '',
+    };
+    const get = vi.fn(async (key: string) => (key === 'user:kvcache@test.com' ? kvRow : null));
+    const put = vi.fn(async () => {});
+    const env = { ...MOCK_ENV, DB: db, KV: { get, put, delete: async () => {} } };
+    const res = await app.fetch(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kvcache@test.com', password: 'whatever' }),
+    }), env, { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as any);
+    expect(res.status).toBe(401);
+    expect(get).toHaveBeenCalledWith('user:kvcache@test.com', 'json');
+    expect(put).not.toHaveBeenCalled();
+  });
+
   it('POST /api/auth/login - locks account after repeated failures', async () => {
     await request(app, db, '/api/auth/register', {
       method: 'POST',
