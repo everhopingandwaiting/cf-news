@@ -22,30 +22,43 @@ const GLOBAL_STYLES = `
 @keyframes slideUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 @keyframes fadeSlideIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-.news-content img{max-width:100%;height:auto;border-radius:8px}
-.news-content a{color:#6366f1;text-decoration:underline}
+.news-content img{max-width:100%;height:auto;border-radius:10px;margin:12px 0}
+.news-content a{color:var(--accent);text-decoration:underline}
+.news-content p{margin:.7em 0}
+.news-content h2,.news-content h3,.news-content h4{font-weight:700;margin:1.1em 0 .5em;line-height:1.35}
+.news-content h2{font-size:1.25em}.news-content h3{font-size:1.12em}
+.news-content ul,.news-content ol{padding-left:1.4em;margin:.7em 0}.news-content li{margin:.3em 0}
+.news-content blockquote{border-left:3px solid var(--accent);margin:.9em 0;padding:.4em 1em;background:color-mix(in srgb,var(--accent) 6%,transparent);border-radius:0 8px 8px 0}
+.news-content table{border-collapse:collapse;width:100%;margin:12px 0;font-size:.92em}
+.news-content th,.news-content td{border:1px solid var(--line);padding:7px 10px;text-align:left}
+.news-content th{background:var(--elevated);font-weight:600}
 .news-detail-btn{@apply min-h-[44px] min-w-[44px] active:scale-[0.97] transition-all duration-150}
 .reader-body h1,.reader-body h2,.reader-body h3,.reader-body h4{font-weight:700;margin:1.2em 0 .6em;line-height:1.3}
 .reader-body h1{font-size:1.6em}.reader-body h2{font-size:1.4em}.reader-body h3{font-size:1.2em}
-.reader-body p{margin:.8em 0;line-height:1.9}
-.reader-body img{max-width:100%;height:auto;border-radius:8px;margin:16px 0}
-.reader-body a{color:#6366f1;text-decoration:underline}
+.reader-body p{margin:.9em 0;line-height:1.9}
+.reader-body img{max-width:100%;height:auto;border-radius:10px;margin:20px 0}
+.reader-body a{color:var(--accent);text-decoration:underline}
 .reader-body ul,.reader-body ol{padding-left:1.5em;margin:.8em 0}.reader-body li{margin:.3em 0}
-.reader-body blockquote{border-left:3px solid #6366f1;margin:1em 0;padding:.5em 1em;background:rgba(99,102,241,.05);border-radius:0 8px 8px 0}
-.reader-body pre{background:#f3f4f6;padding:1em;border-radius:8px;overflow-x:auto;font-size:.9em;line-height:1.5;margin:1em 0}
-.reader-body code{font-family:ui-monospace,monospace;font-size:.9em;background:#f3f4f6;padding:2px 5px;border-radius:3px}
+.reader-body blockquote{border-left:3px solid var(--accent);margin:1em 0;padding:.5em 1em;background:color-mix(in srgb,var(--accent) 6%,transparent);border-radius:0 8px 8px 0}
+.reader-body pre{background:var(--elevated);padding:1em;border-radius:8px;overflow-x:auto;font-size:.9em;line-height:1.5;margin:1em 0}
+.reader-body code{font-family:ui-monospace,monospace;font-size:.9em;background:var(--elevated);padding:2px 5px;border-radius:3px}
 .reader-body pre code{background:none;padding:0}
 .reader-body table{border-collapse:collapse;width:100%;margin:1em 0}
-.reader-body th,.reader-body td{border:1px solid #d1d5db;padding:8px 12px;text-align:left}
-.reader-body th{background:#f9fafb;font-weight:600}
-.reader-body hr{border:none;border-top:1px solid #e5e7eb;margin:1.5em 0}
+.reader-body th,.reader-body td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+.reader-body th{background:var(--elevated);font-weight:600}
+.reader-body hr{border:none;border-top:1px solid var(--line);margin:1.5em 0}
 .reader-body figure{margin:1em 0;text-align:center}
-.reader-body figcaption{font-size:.85em;color:#9ca3af;margin-top:.3em}
+.reader-body figcaption{font-size:.85em;color:var(--muted);margin-top:.3em}
 .reader-body iframe{max-width:100%;border-radius:8px;margin:1em 0}
+/* 夜间阅读是固定深色、不随主题变量走，单独补回深色下的对比度 */
 .reader-dark blockquote{background:rgba(99,102,241,.1)}
 .reader-dark pre,.reader-dark code{background:#374151}
 .reader-dark th{background:#1f2937}.reader-dark th,.reader-dark td{border-color:#4b5563}
+.reader-dark hr{border-top-color:#374151}.reader-dark figcaption{color:#9ca3af}.reader-dark a{color:#a3adff}
 `;
+
+/* Pixabay 自动配图与内容无关，只给原文自带图做封面 */
+const STOCK_IMG_RE = /r2(%3a%2f%2f|:\/\/)stock/i;
 
 function LazySection({ children, placeholder }: { children: React.ReactNode; placeholder?: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -178,8 +191,8 @@ export default function NewsDetailModal({ item, token, onClose, onOpenUrl, onSum
           ref={sheetRef}
           className={
             isMobile
-              ? 'absolute bottom-0 left-0 right-0 bg-white w-full shadow-2xl flex flex-col'
-              : 'bg-white rounded-lg w-full max-w-[900px] border border-gray-200 shadow-xl flex flex-col'
+              ? 'absolute bottom-0 left-0 right-0 bg-surface w-full shadow-2xl flex flex-col'
+              : 'bg-surface rounded-2xl w-full max-w-[880px] border border-line shadow-pop flex flex-col overflow-hidden'
           }
           style={isMobile
             ? {
@@ -211,41 +224,57 @@ export default function NewsDetailModal({ item, token, onClose, onOpenUrl, onSum
 
           {/* ─── Scrollable Content ─── */}
           <div className="overflow-y-auto flex-1 overscroll-contain">
-            <div className="px-3 sm:px-5 py-2 sm:py-3">
-              <h2 className="text-[21px] sm:text-[22px] font-bold leading-snug tracking-tight mb-3 text-gray-900">{currentItem.title}</h2>
+            {/* 阅读栏限宽：标题/正文/AI 区都在 760px 内，顶栏与操作条仍通铺 */}
+            <div className="mx-auto w-full max-w-[760px] px-4 sm:px-8 py-5 sm:py-6">
+              <h2 className="text-[22px] sm:text-[26px] font-bold leading-[1.3] tracking-tight mb-3 text-fg">{currentItem.title}</h2>
 
-              {/* ─── Meta Row ─── */}
-              <div className="flex gap-x-3 gap-y-1.5 text-[13px] text-gray-400 mb-2.5 items-center flex-wrap">
-                <span>{date}</span>
-                <span className="text-gray-300">·</span>
-                <span>{currentItem.source_lang === 'zh' ? '中文' : '英文'}</span>
-                <span className="text-gray-300">·</span>
-                <button
-                  className="hover:text-indigo-500 transition cursor-pointer disabled:opacity-40 min-h-[32px] active:scale-[0.97]"
-                  onClick={handlePlay}
-                  disabled={ttsLoading}
-                  aria-label={playing ? '停止播报' : '播报'}
-                >
-                  {ttsLoading ? <span className="inline-flex items-center gap-1"><Spinner size={12} /> 加载中</span> : playing ? <span className="inline-flex items-center gap-1"><Icon name="stop" className="w-3.5 h-3.5" /> 停止</span> : <span className="inline-flex items-center gap-1"><Icon name="volume" className="w-3.5 h-3.5" /> 播报</span>}
-                </button>
-                <select
-                  className="text-[11px] bg-transparent border border-gray-200 rounded px-1.5 py-0.5 cursor-pointer min-h-[28px]"
-                  value={ttsSpeed}
-                  onChange={e => setTtsSpeed(Number(e.target.value))}
-                  aria-label="播报速度"
-                >
-                  <option value={0.5}>0.5x</option>
-                  <option value={0.75}>0.75x</option>
-                  <option value={1}>1x</option>
-                  <option value={1.25}>1.25x</option>
-                  <option value={1.5}>1.5x</option>
-                </select>
+              {/* ─── Meta Row：左信息，右播报胶囊 ─── */}
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line pb-4">
+                <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
+                  <span>{date}</span>
+                  <span className="text-muted/40">·</span>
+                  <span>{currentItem.source_lang === 'zh' ? '中文' : '英文'}</span>
+                </div>
+                <div className="inline-flex items-center gap-0.5 rounded-full border border-line bg-elevated/60 p-0.5">
+                  <button
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-muted transition hover:bg-surface hover:text-accent disabled:opacity-40 min-h-[28px] active:scale-[0.97]"
+                    onClick={handlePlay}
+                    disabled={ttsLoading}
+                    aria-label={playing ? '停止播报' : '播报'}
+                  >
+                    {ttsLoading ? <span className="inline-flex items-center gap-1"><Spinner size={12} /> 加载中</span> : playing ? <span className="inline-flex items-center gap-1"><Icon name="stop" className="w-3.5 h-3.5" /> 停止</span> : <span className="inline-flex items-center gap-1"><Icon name="volume" className="w-3.5 h-3.5" /> 播报</span>}
+                  </button>
+                  <select
+                    className="cursor-pointer rounded-full bg-transparent px-1.5 py-1 text-[11px] text-muted outline-none min-h-[28px]"
+                    value={ttsSpeed}
+                    onChange={e => setTtsSpeed(Number(e.target.value))}
+                    aria-label="播报速度"
+                  >
+                    <option value={0.5}>0.5x</option>
+                    <option value={0.75}>0.75x</option>
+                    <option value={1}>1x</option>
+                    <option value={1.25}>1.25x</option>
+                    <option value={1.5}>1.5x</option>
+                  </select>
+                </div>
               </div>
 
               {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
               {/* ─── Content Area (animated) ─── */}
               <div key={currentItem.id} style={{ animation: 'fadeSlideIn 0.2s ease-out' }}>
+
+                {/* 原文自带配图做封面（自动配图不上） */}
+                {currentItem.image_url && !STOCK_IMG_RE.test(currentItem.image_url) && (
+                  <img
+                    src={currentItem.image_url}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="mb-5 w-full max-h-[420px] rounded-xl bg-elevated object-cover object-top"
+                    onError={e => { e.currentTarget.style.display = 'none'; }}
+                  />
+                )}
 
                 <DetailInsights
                   item={currentItem}
@@ -265,11 +294,18 @@ export default function NewsDetailModal({ item, token, onClose, onOpenUrl, onSum
 
                 {/* ─── Description / Content ─── */}
                 {currentItem.description && !readerContent && (
-                  <div className="mb-4 relative">
+                  <div className="mb-5">
                     <div
-                      className="text-sm text-gray-600 leading-relaxed news-content"
+                      className="text-[15px] leading-[1.85] text-fg/85 news-content"
                       dangerouslySetInnerHTML={{ __html: sanitizeHtml(currentItem.description) }}
                     />
+                    <button
+                      className="mt-1 text-[13px] font-medium text-accent hover:underline active:scale-[0.97] transition news-detail-btn"
+                      onClick={handleReadFull}
+                      disabled={readerLoading}
+                    >
+                      {readerLoading ? <span className="inline-flex items-center gap-1.5"><Spinner size={12} /> 加载全文中...</span> : '阅读全文 →'}
+                    </button>
                   </div>
                 )}
 
@@ -299,25 +335,25 @@ export default function NewsDetailModal({ item, token, onClose, onOpenUrl, onSum
 
                 {/* ─── Source View (iframe / screenshot) ─── */}
                 {sourceView && (
-                  <div className="my-4 rounded-xl overflow-hidden border border-gray-200">
-                    <div className="flex items-center justify-between px-4 py-2 bg-gray-50 border-b border-gray-200">
-                      <span className="text-xs text-gray-500 truncate max-w-[50%]">{currentItem.url}</span>
+                  <div className="my-4 rounded-xl overflow-hidden border border-line">
+                    <div className="flex items-center justify-between px-4 py-2 bg-elevated/60 border-b border-line">
+                      <span className="text-xs text-muted truncate max-w-[50%]">{currentItem.url}</span>
                       <div className="flex gap-2">
                         <button
-                          className="text-xs px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-100 active:scale-[0.97] transition-all min-h-[32px]"
+                          className="text-xs px-2.5 py-1.5 rounded-lg bg-surface border border-line text-muted hover:bg-elevated hover:text-fg active:scale-[0.97] transition-all min-h-[32px]"
                           onClick={handleScreenshot}
                           disabled={screenshotLoading}
                         >
                           {screenshotLoading ? <span className="inline-flex items-center gap-1"><Spinner size={10} /> 截图中</span> : <span className="inline-flex items-center gap-1"><Icon name="camera" className="w-3.5 h-3.5" /> 截图</span>}
                         </button>
                         <button
-                          className="text-xs px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-100 active:scale-[0.97] transition-all min-h-[32px]"
+                          className="text-xs px-2.5 py-1.5 rounded-lg bg-surface border border-line text-muted hover:bg-elevated hover:text-fg active:scale-[0.97] transition-all min-h-[32px]"
                           onClick={() => onOpenUrl(currentItem.url)}
                         >
                           <span className="inline-flex items-center gap-1"><Icon name="external" className="w-3.5 h-3.5" /> 新标签</span>
                         </button>
                         <button
-                          className="text-xs px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-100 active:scale-[0.97] transition-all min-h-[32px]"
+                          className="text-xs px-2.5 py-1.5 rounded-lg bg-surface border border-line text-muted hover:bg-elevated hover:text-fg active:scale-[0.97] transition-all min-h-[32px]"
                           onClick={() => { if (screenshotUrl) { URL.revokeObjectURL(screenshotUrl); setScreenshotUrl(null); } setSourceView(null); }}
                           aria-label="关闭原站"
                         >
@@ -340,35 +376,35 @@ export default function NewsDetailModal({ item, token, onClose, onOpenUrl, onSum
 
                 {/* ─── Related Articles ─── */}
                 {(relatedLoading || relatedArticles.length > 0) && (
-                  <div className="mt-5 pt-4 border-t border-gray-200">
+                  <div className="mt-8 border-t border-line pt-5">
                     {relatedLoading ? (
                       <SkeletonBlock lines={3} className="!py-0" />
                     ) : (
                       <>
                         <div className="flex items-center gap-2 mb-3">
-                          <span className="inline-flex items-center gap-1 text-[13px] font-semibold text-gray-500"><Icon name="paperclip" className="w-3.5 h-3.5" /> 相关推荐</span>
-                          <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-600 text-[11px] font-medium">{relatedArticles.length}</span>
+                          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg"><Icon name="paperclip" className="w-3.5 h-3.5 text-accent" /> 相关推荐</span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-medium">{relatedArticles.length}</span>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           {relatedArticles.slice(0, relatedExpanded ? undefined : 4).map((article, i) => (
                             <button
                               key={article.id || i}
-                              className="text-left p-3 rounded-lg border border-gray-100 bg-white hover:border-indigo-200 hover:bg-indigo-50/30 active:scale-[0.98] transition-all group"
+                              className="text-left p-3.5 rounded-xl border border-line bg-surface hover:border-accent/40 hover:shadow-card active:scale-[0.98] transition-all group"
                               onClick={() => {
                                 const id = parseInt(article.id);
                                 if (!isNaN(id)) handleRelatedSelect(id);
                               }}
                             >
                               {article.score > 0 && (
-                                <div className="text-[11px] font-medium text-indigo-500 mb-1">{Math.round(article.score * 100)}% 匹配</div>
+                                <div className="text-[11px] font-medium text-accent mb-1">{Math.round(article.score * 100)}% 匹配</div>
                               )}
-                              <div className="text-[13px] font-medium text-gray-800 leading-snug line-clamp-2 group-hover:text-indigo-600 transition-colors">{article.text}</div>
+                              <div className="text-[13px] font-medium text-fg leading-snug line-clamp-2 group-hover:text-accent transition-colors">{article.text}</div>
                             </button>
                           ))}
                         </div>
                         {relatedArticles.length > 4 && !relatedExpanded && (
                           <button
-                            className="mt-2 w-full text-center text-[12px] font-medium text-indigo-500 hover:text-indigo-600 py-2 active:scale-[0.97] transition-all"
+                            className="mt-2 w-full text-center text-[12px] font-medium text-accent hover:text-accent/80 py-2 active:scale-[0.97] transition-all"
                             onClick={() => setRelatedExpanded(true)}
                           >
                             查看更多 ({relatedArticles.length - 4})
@@ -382,13 +418,13 @@ export default function NewsDetailModal({ item, token, onClose, onOpenUrl, onSum
                 {/* ─── Lazy Comments ─── */}
                 <LazySection
                   placeholder={
-                    <div className="mt-5 pt-4 border-t border-gray-200">
-                      <div className="h-4 w-20 bg-gray-200 rounded animate-pulse mb-3" />
+                    <div className="mt-8 border-t border-line pt-5">
+                      <div className="h-4 w-20 bg-elevated rounded animate-pulse mb-3" />
                       <SkeletonBlock lines={2} className="!py-0" />
                     </div>
                   }
                 >
-                  <div className="mt-5 pt-4 border-t border-gray-200">
+                  <div className="mt-8 border-t border-line pt-5">
                     <Comments newsId={currentItem.id} token={token} />
                   </div>
                 </LazySection>

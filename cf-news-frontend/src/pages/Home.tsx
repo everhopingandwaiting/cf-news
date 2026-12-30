@@ -452,22 +452,22 @@ export default function Home() {
         onRetryFile={clipboard.retryFileTransfer}
       /></Suspense>}
       {loading ? (
-        <div className="mt-1 border-t border-line" aria-busy="true" aria-label="加载中">
+        <div className="mt-1 flex flex-col gap-2.5" aria-busy="true" aria-label="加载中">
           {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="flex animate-pulse gap-4 border-b border-line py-3.5">
+            <div key={i} className="flex animate-pulse gap-4 rounded-xl border border-line bg-surface px-4 py-4 shadow-card">
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="h-2.5 w-36 rounded bg-elevated" />
                 <div className="h-3.5 w-4/5 rounded bg-elevated" />
                 <div className="h-3 w-full rounded bg-elevated/70" />
                 <div className="h-3 w-1/2 rounded bg-elevated/70" />
               </div>
-              <div className="h-[46px] w-16 shrink-0 rounded-md bg-elevated" />
+              <div className="h-[72px] w-24 shrink-0 rounded-lg bg-elevated" />
             </div>
           ))}
         </div>
       ) : (
         <>
-          <div className="mt-1 border-t border-line">
+          <div className="mt-1 flex flex-col gap-2.5">
             {news.length === 0 && (
               <div className="flex flex-col items-center justify-center py-24 text-center">
                 <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-line bg-surface">

@@ -28,14 +28,15 @@ export default function DetailInsights({ item, summarizing, taking, takeError, t
   return (
     <>
       {hasInsights && (
-        <div className="mb-4 rounded-xl border border-gray-100 bg-white p-3 sm:p-4 space-y-2.5">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-0.5"><span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />AI 洞察</div>
+        <div className="mb-5 rounded-xl border border-accent/15 bg-accent-soft/40 p-4 sm:p-5 space-y-3.5">
+          {/* 有摘要时它自己就是标题，避免两行 sparkle 标签叠在一起 */}
+          {!item.ai_summary && <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent"><Icon name="sparkle" className="w-3.5 h-3.5" />AI 洞察</div>}
 
           {/* AI Summary */}
           {item.ai_summary ? (
-            <div className="rounded-lg border-l-[3px] border-indigo-500 bg-accent-soft px-4 py-3">
-              <div className="mb-1.5 text-[12px] font-semibold text-accent">AI 摘要</div>
-              <p className="text-[13px] leading-relaxed text-fg/80">{stripHtml(item.ai_summary)}</p>
+            <div>
+              <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-accent"><Icon name="sparkle" className="w-3.5 h-3.5" />AI 摘要</div>
+              <p className="text-[14px] leading-relaxed text-fg/90">{stripHtml(item.ai_summary)}</p>
             </div>
           ) : (
             <ActionTile icon="sparkle" label="生成 AI 摘要" loading={summarizing} onClick={onSummarize} disabled={summarizing} />
@@ -43,9 +44,9 @@ export default function DetailInsights({ item, summarizing, taking, takeError, t
 
           {/* AI Take */}
           {item.ai_take ? (
-            <div className="rounded-lg border-l-[3px] border-amber-400 bg-amber-500/10 px-4 py-3">
-              <div className="mb-1.5 text-[12px] font-semibold text-amber-700 dark:text-amber-400">AI 小编</div>
-              <p className="text-[13px] italic leading-relaxed text-amber-900/80 dark:text-amber-100/80">{item.ai_take}</p>
+            <div className="border-l-2 border-amber-400 pl-3">
+              <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-amber-700 dark:text-amber-400"><Icon name="fire" className="w-3.5 h-3.5" />AI 小编</div>
+              <p className="text-[13px] italic leading-relaxed text-amber-900/80 dark:text-amber-600/90">{item.ai_take}</p>
             </div>
           ) : item.ai_summary ? (
             <div>
@@ -56,9 +57,9 @@ export default function DetailInsights({ item, summarizing, taking, takeError, t
 
           {/* Translation */}
           {translated ? (
-            <div className="rounded-lg border-l-[3px] border-emerald-500 bg-emerald-500/10 px-4 py-3">
-              <div className="mb-1.5 text-[12px] font-semibold text-emerald-700 dark:text-emerald-400">中文翻译</div>
-              <p className="text-[13px] leading-relaxed text-fg/80">{translated.description}</p>
+            <div className="border-l-2 border-emerald-500 pl-3">
+              <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-emerald-700 dark:text-emerald-400"><Icon name="globe" className="w-3.5 h-3.5" />中文翻译</div>
+              <p className="text-[14px] leading-relaxed text-fg/90">{translated.description}</p>
             </div>
           ) : item.source_lang !== 'zh' ? (
             <ActionTile icon="globe" label="翻译为中文" tone="emerald" loading={translating} loadingText="翻译中..." onClick={onTranslate} disabled={translating} />
@@ -66,7 +67,7 @@ export default function DetailInsights({ item, summarizing, taking, takeError, t
 
           {/* AI Illustration */}
           {illustrationUrl ? (
-            <div className="rounded-lg overflow-hidden border border-gray-200">
+            <div className="rounded-xl overflow-hidden border border-line">
               <img
                 src={illustrationUrl}
                 alt="AI 插画"
@@ -74,10 +75,10 @@ export default function DetailInsights({ item, summarizing, taking, takeError, t
                 loading="lazy"
                 style={{ aspectRatio: '16/9' }}
               />
-              <div className="px-3 py-1.5 text-[11px] text-gray-400 bg-white flex items-center justify-between">
+              <div className="px-3 py-1.5 text-[11px] text-muted bg-surface flex items-center justify-between">
                 <span className="inline-flex items-center gap-1"><Icon name="paint" className="w-3 h-3" /> AI 生成插画</span>
                 <button
-                  className="hover:text-indigo-500 transition active:scale-[0.97] min-h-[28px]"
+                  className="hover:text-accent transition active:scale-[0.97] min-h-[28px]"
                   onClick={onClearIllustration}
                   aria-label="关闭插画"
                 >
@@ -93,7 +94,7 @@ export default function DetailInsights({ item, summarizing, taking, takeError, t
 
       {/* No AI insights available — generate buttons */}
       {isEmpty && (
-        <div className="mb-5 rounded-xl border border-dashed border-gray-200 bg-gray-50/50 p-4 flex flex-wrap gap-2">
+        <div className="mb-5 rounded-xl border border-dashed border-line bg-elevated/40 p-4 flex flex-wrap gap-2">
           <ActionTile icon="sparkle" label="生成 AI 摘要" loading={summarizing} onClick={onSummarize} disabled={summarizing} />
           <ActionTile icon="paint" label="AI 插画" tone="purple" loading={illustrating} onClick={onIllustrate} disabled={illustrating} />
         </div>

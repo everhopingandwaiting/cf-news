@@ -1,5 +1,5 @@
 import type { NewsItem } from '../types';
-import { CAT_NAMES, CAT_COLORS } from '../utils/newsFormat';
+import { CAT_NAMES, CAT_TONE, TONE_CHIP } from '../utils/newsFormat';
 import { Icon } from './trending/icons';
 import type { DetailError } from './useDetailActions';
 
@@ -26,15 +26,15 @@ export function ErrorBanner({ error, onDismiss }: { error: DetailError; onDismis
 export default function DetailHeader({ item, onClose }: { item: NewsItem; onClose: () => void }) {
   const cat = item.category || 'general';
   return (
-    <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-b border-gray-100 px-4 sm:px-6 py-3 flex items-center justify-between shrink-0 rounded-t-lg sm:rounded-t-lg">
+    <div className="sticky top-0 z-10 bg-surface/90 backdrop-blur border-b border-line px-4 sm:px-6 py-3 flex items-center justify-between shrink-0">
       <div className="flex gap-2 items-center min-w-0 flex-1">
-        <span className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${CAT_COLORS[cat] || 'bg-gray-100 text-gray-500'}`}>
+        <span className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${TONE_CHIP[CAT_TONE[cat]] || TONE_CHIP.gray}`}>
           {CAT_NAMES[cat] || cat}
         </span>
-        <span className="text-[13px] text-gray-400 truncate">{item.source_name}</span>
+        <span className="text-[13px] text-muted truncate">{item.source_name}</span>
       </div>
       <button
-        className="shrink-0 w-9 h-9 rounded-full bg-gray-100 border border-gray-200 text-gray-400 text-sm flex items-center justify-center hover:bg-gray-200 hover:text-gray-600 active:scale-[0.92] transition-all ml-3 news-detail-btn"
+        className="shrink-0 btn-icon news-detail-btn rounded-full ml-3"
         onClick={onClose}
         aria-label="关闭"
       >

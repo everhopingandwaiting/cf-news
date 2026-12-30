@@ -74,9 +74,9 @@ export default function DailyDigest({ digest, loading, collapsed, regenerating, 
   if (!digest) return null;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-surface">
+    <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
       <button
-        className="flex w-full cursor-pointer items-center justify-between px-4 py-2.5 transition-colors duration-150 hover:bg-elevated/60"
+        className="flex w-full cursor-pointer items-center justify-between bg-gradient-to-r from-accent-soft/70 via-transparent to-transparent px-4 py-2.5 transition-colors duration-150 hover:bg-elevated/50"
         onClick={onToggle}
         aria-expanded={!collapsed}
       >

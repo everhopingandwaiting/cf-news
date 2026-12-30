@@ -1,3 +1,5 @@
+import { CAT_TONE, TONE_DOT } from '../utils/newsFormat';
+
 interface Props {
   categories: { key: string; label: string }[];
   active: string;
@@ -15,10 +17,10 @@ export default function CategoryNav({ categories, active, onSelect, onNavigate }
           <button
             key={cat.key}
             aria-current={isActive ? 'page' : undefined}
-            className={`nav-row ${isActive ? 'bg-elevated font-medium text-fg' : ''}`}
+            className={`nav-row ${isActive ? 'bg-accent-soft font-medium text-accent' : ''}`}
             onClick={() => { onSelect(cat.key); onNavigate?.(); }}
           >
-            <span className={`h-1 w-1 shrink-0 rounded-full ${isActive ? 'bg-accent' : 'bg-transparent'}`} aria-hidden="true" />
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isActive ? 'bg-accent' : `${TONE_DOT[CAT_TONE[cat.key]] || TONE_DOT.gray} opacity-80`}`} aria-hidden="true" />
             <span className="truncate">{cat.label}</span>
           </button>
         );

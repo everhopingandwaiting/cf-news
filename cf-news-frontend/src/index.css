@@ -6,28 +6,28 @@
 /* ── 语义色板：新代码用 bg-app / bg-surface / border-line / text-fg / text-muted / bg-accent ── */
 :root {
   color-scheme: light;
-  --app: #f6f7f9;
+  --app: #f5f6fa;
   --surface: #ffffff;
-  --elevated: #eff1f5;
-  --line: #e6e8ec;
-  --fg: #16181d;
-  --muted: #5e6470;
-  --accent: #4f5ef7;
-  --accent-soft: #eceeff;
+  --elevated: #eef0f6;
+  --line: #e6e8f0;
+  --fg: #14161d;
+  --muted: #626879;
+  --accent: #4a5cf5;
+  --accent-soft: #e9ecff;
   --on-accent: #ffffff;
 }
 
 .dark {
   color-scheme: dark;
-  --app: #0b0c0e;
-  --surface: #15171b;
-  --elevated: #1c1f25;
-  --line: #24272e;
-  --fg: #e9ebef;
-  --muted: #9aa1ad;
-  --accent: #7c8cff;
-  --accent-soft: #191d30;
-  --on-accent: #0b0c0e;
+  --app: #0c0e13;
+  --surface: #151821;
+  --elevated: #1c202b;
+  --line: #262b38;
+  --fg: #e9ebf2;
+  --muted: #98a0b0;
+  --accent: #8a94ff;
+  --accent-soft: #191d33;
+  --on-accent: #0c0e13;
 }
 
 @theme inline {
@@ -42,9 +42,9 @@
   --color-on-accent: var(--on-accent);
 
   --radius-card: 0.75rem;
-  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.06);
-  --shadow-card-hover: 0 8px 24px -12px rgb(0 0 0 / 0.25);
-  --shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.35);
+  --shadow-card: 0 1px 2px 0 rgb(23 28 55 / 0.05), 0 1px 3px 0 rgb(23 28 55 / 0.04);
+  --shadow-card-hover: 0 8px 24px -12px rgb(23 28 55 / 0.28);
+  --shadow-pop: 0 16px 40px -12px rgb(23 28 55 / 0.35);
 }
 
 /* shortcut: 全站沿用 bg-white/gray-* 的中性类（约 600 处，含弹窗/趋势/粘贴板等子系统），
@@ -98,12 +98,15 @@
   --color-rose-100: rgb(244 63 94 / 0.16);
   --color-green-100: rgb(34 197 94 / 0.16);
   --color-green-700: #86efac;
+  --color-blue-50: rgb(59 130 246 / 0.1);
   --color-blue-100: rgb(59 130 246 / 0.16);
   --color-blue-700: #93c5fd;
   --color-purple-50: rgb(168 85 247 / 0.08);
   --color-purple-100: rgb(168 85 247 / 0.16);
   --color-purple-700: #d8b4fe;
   --color-teal-50: rgb(20 184 166 / 0.08);
+  --color-teal-700: #5eead4;
+  --color-rose-700: #fda4af;
 }
 
 /* 未被层包裹，优先于 utilities 层 */

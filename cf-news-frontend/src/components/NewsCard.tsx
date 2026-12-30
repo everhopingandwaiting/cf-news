@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { NewsItem } from '../types';
 import { addFavorite, addReadLater, removeFavorite } from '../api/client';
-import { stripHtml, formatTime, CAT_NAMES } from '../utils/newsFormat';
+import { stripHtml, formatTime, CAT_NAMES, CAT_TONE, TONE_CHIP } from '../utils/newsFormat';
 import Comments from './Comments';
 import { Icon } from './trending/icons';
 
@@ -50,19 +50,18 @@ export default function NewsCard({ item, token, onAuthRequired, onSelect }: Prop
   return (
     <article
       id={`news-${item.id}`}
-      className="-mx-2 flex cursor-pointer gap-4 rounded-lg px-2 py-3.5 transition-colors duration-150 hover:bg-elevated/60"
+      className="group flex cursor-pointer gap-4 rounded-xl border border-line bg-surface px-4 py-4 shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-accent/30 hover:shadow-card-hover"
       onClick={() => onSelect(item)}
     >
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4 text-muted">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-4 text-muted">
           <span className="max-w-[180px] truncate text-fg/70">{item.source_name || '未知来源'}</span>
           {pubDate && <><span className="text-muted/40">·</span><span>{pubDate}</span></>}
-          <span className="text-muted/40">·</span>
-          <span className="uppercase tracking-wider">{CAT_NAMES[cat] || cat}</span>
+          <span className={`rounded-full px-1.5 py-px text-[10px] font-medium ${TONE_CHIP[CAT_TONE[cat]] || TONE_CHIP.gray}`}>{CAT_NAMES[cat] || cat}</span>
           {item.ai_take && <span className="rounded border border-accent/30 px-1 text-[9px] font-semibold tracking-wider text-accent">AI</span>}
         </div>
 
-        <h3 className="mt-1 line-clamp-2 text-[15px] font-medium leading-snug text-fg">{item.title}</h3>
+        <h3 className="mt-1.5 line-clamp-2 text-[15px] font-semibold leading-snug text-fg transition-colors duration-150 group-hover:text-accent">{item.title}</h3>
 
         {description && (
           <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-muted">
@@ -98,7 +97,7 @@ export default function NewsCard({ item, token, onAuthRequired, onSelect }: Prop
           title={isStockImage ? '自动配图' : '原文配图'}
           onClick={e => e.stopPropagation()}
           onError={() => setImgError(true)}
-          className="h-[46px] w-16 shrink-0 rounded-md bg-elevated object-cover ring-1 ring-line"
+          className="h-[72px] w-24 shrink-0 self-start rounded-lg bg-elevated object-cover ring-1 ring-line"
         />
       )}
     </article>
