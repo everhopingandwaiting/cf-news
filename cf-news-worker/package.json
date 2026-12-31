@@ -24,13 +24,22 @@
     "hono": "^4.13.16"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.20.3",
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
     "@cloudflare/workers-types": "^5.20260804.1",
     "@types/better-sqlite3": "^7.6.13",
     "better-sqlite3": "^12.10.0",
     "sql.js": "^1.11.0",
     "typescript": "^5.0.0",
     "vitest": "^4.1.11",
-    "wrangler": "~4.120.0"
+    "wrangler": "~4.177.0"
+  },
+  "overrides": {
+    "ws": "^8.22.3",
+    "@cloudflare/vitest-pool-workers": {
+      "zod": "^4.6.6",
+      "sharp": "^0.35.5",
+      "undici": "^7.30.1",
+      "ws": "^8.22.3"
+    }
   }
 }
