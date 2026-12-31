@@ -383,7 +383,9 @@ export async function refreshModelCatalog(env: Bindings): Promise<{ reconciled: 
                 if (probesUsed >= maxProbes || probesThisProvider >= probeQuotaPerProvider) break;
                 // 时间预算也要卡在探针循环内部：单家 provider 的 /models + 3 个探针
                 // 最长可达 75s，只在 provider 之间检查会照样把 invocation 拖死。
-                if (Date.now() - startedAt > budgetMs) {
+                // budgetMs<=0 视为"不探测"；等号也停——MockD1 下整个校准可能不到 1ms，
+                // `> 0` 会放过第一个探针（CI 上真实复现过的竞态）。
+                if (budgetMs <= 0 || Date.now() - startedAt >= budgetMs) {
                     console.log(`[modelRefresher] ${provider}: budget ${budgetMs}ms exhausted before probing ${cand.model_id}`);
                     break;
                 }
