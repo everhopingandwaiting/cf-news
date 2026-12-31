@@ -101,4 +101,18 @@ describe('extractEntities', () => {
     expect(rows.results[0].entity_type).toBe('person');
     expect(rows.results[0].entity_value).toBe('Valid Person');
   });
+
+  it('caps entities at 6 per article (D1 daily write quota)', async () => {
+    vi.mocked(callAI).mockResolvedValue(JSON.stringify(
+      Array.from({ length: 9 }, (_, i) => ({ type: 'person', value: `P${i}`, context: 'ok' }))
+    ));
+
+    await extractEntities(makeEnv(), 6, {
+      title: 'Article with too many entities',
+      description: 'Some description that is long enough to pass the length gate.',
+    });
+
+    const rows = await db.prepare('SELECT * FROM news_entities WHERE news_id = 6').all();
+    expect(rows.results.length).toBe(6);
+  });
 });

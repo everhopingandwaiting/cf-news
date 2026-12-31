@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MockD1 } from '../mock-d1';
 import { resetDb } from '../../db';
-import { generatePendingSummaries } from '../../services/summarizer';
+import { generatePendingSummaries, generateBatchSummariesForNews, __resetD1WriteCircuit } from '../../services/summarizer';
 import type { Bindings } from '../../types';
 
 // Mock the two external boundaries so the cron path runs fully offline:
@@ -19,6 +19,15 @@ vi.mock('../../services/aiProvider', async (importOriginal) => {
 });
 
 import { callAI } from '../../services/aiProvider';
+
+// setCache 走 mock 以便注入 D1 日写配额 7500 拒绝（探针熔断用例）
+const setCacheMock = vi.hoisted(() => vi.fn());
+const setCacheReal = vi.hoisted(() => ({ impl: null as null | ((...a: any[]) => Promise<void>) }));
+vi.mock('../../services/cache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/cache')>();
+  setCacheReal.impl = actual.setCache;
+  return { ...actual, setCache: setCacheMock };
+});
 
 let db: MockD1;
 
@@ -44,10 +53,12 @@ async function seedNewsItem(overrides: Record<string, any>) {
 
 describe('generatePendingSummaries filtering', () => {
   beforeEach(() => {
+    __resetD1WriteCircuit();
     resetDb();
     db = new MockD1();
     fetchRichMock.mockReset();
     callAIMock.mockReset();
+    setCacheMock.mockReset().mockImplementation(((...args: any[]) => setCacheReal.impl!(...args)) as any);
     // default callAI returns a valid batch result for any article count
     callAIMock.mockImplementation(async (_env: any, _prompt: string, _opts?: any) => {
       return JSON.stringify([{ summary: '摘要' }]);
@@ -122,7 +133,8 @@ describe('generatePendingSummaries filtering', () => {
   it('skips the enrichment scan when the KV 15-minute throttle is fresh', async () => {
     await seedNewsItem({ title: 'short', url: 'https://example.com/short', content: 'x'.repeat(50), description: null });
     const kv = {
-      get: async () => String(Date.now()), // 刚扫过 → 门控关闭
+      // 按 key 区分：quota 熔断 key 不存在（未熔断），enrich 门控 key 刚写过
+      get: async (key: string) => (key === 'summarizer:enrich:last_run' ? String(Date.now()) : null),
       put: async () => {},
     };
 
@@ -135,7 +147,8 @@ describe('generatePendingSummaries filtering', () => {
     await seedNewsItem({ title: 'short', url: 'https://example.com/short', content: 'x'.repeat(50), description: null });
     const put = vi.fn(async () => {});
     const kv = {
-      get: async () => String(Date.now() - 16 * 60 * 1000), // 超过 15 分钟 → 到期
+      get: async (key: string) =>
+        key === 'summarizer:enrich:last_run' ? String(Date.now() - 16 * 60 * 1000) : null, // 超过 15 分钟 → 到期
       put,
     };
 
@@ -143,5 +156,89 @@ describe('generatePendingSummaries filtering', () => {
 
     expect(fetchRichMock).toHaveBeenCalledTimes(1);
     expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the run when the D1 write probe is rejected by the daily write quota (7500)', async () => {
+    await seedNewsItem({ title: 'long', url: 'https://example.com/long', content: 'y'.repeat(400), description: null });
+    // 2026-12-31：账号级日写配额 100k 打穿后一切写入 7500 拒绝，cron 不能再每 5 分钟白烧 AI 调用
+    setCacheMock.mockRejectedValue(new Error("Your account has exceeded D1's free tier daily row write limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue. [code: 7500]"));
+
+    await generatePendingSummaries(makeEnv({ NEWS_QUEUE: { send: async () => {} } }));
+
+    expect(callAI).not.toHaveBeenCalled();
+    const { results } = await db.prepare('SELECT summary_pending FROM news_items').all<any>();
+    expect(results[0].summary_pending).toBe(1);
+  });
+
+  it('drain mode: a saturated run skips take/entities queue sends but still writes summaries', async () => {
+    await db.exec("INSERT OR REPLACE INTO app_config (key, value) VALUES ('provider_order', 'testprov')");
+    await db.seed('provider_models', [
+      { provider: 'testprov', model_id: 'slow-free-model', score: 90, enabled: 1, type: 'text', context_size: 131072, max_output: 4096 },
+    ]);
+    await db.seed('news_items', Array.from({ length: 40 }, (_, i) => ({
+      source_id: 1, title: `t${i}`, url: `https://example.com/${i}`,
+      content: 'y'.repeat(400), description: null, created_at: new Date().toISOString(),
+    })));
+    callAIMock.mockImplementation(async (_env: any, _prompt: string, opts?: any) =>
+      JSON.stringify(Array.from({ length: (opts?.max_tokens ?? 120) / 120 }, () => ({ summary: '这是一段足够长的测试摘要文字。' }))));
+    const send = vi.fn(async () => {});
+
+    await generatePendingSummaries(makeEnv({ NEWS_QUEUE: { send } }));
+
+    expect(send).not.toHaveBeenCalled();
+    const { results } = await db.prepare('SELECT COUNT(*) AS n FROM news_summaries').all<any>();
+    expect(results[0].n).toBe(40);
+  });
+
+  it('non-drain runs still enqueue take/entities for summarized items', async () => {
+    await db.exec("INSERT OR REPLACE INTO app_config (key, value) VALUES ('provider_order', 'testprov')");
+    await db.seed('provider_models', [
+      { provider: 'testprov', model_id: 'slow-free-model', score: 90, enabled: 1, type: 'text', context_size: 131072, max_output: 4096 },
+    ]);
+    await db.seed('news_items', Array.from({ length: 3 }, (_, i) => ({
+      source_id: 1, title: `t${i}`, url: `https://example.com/${i}`,
+      content: 'y'.repeat(400), description: null, created_at: new Date().toISOString(),
+    })));
+    callAIMock.mockImplementation(async (_env: any, _prompt: string, opts?: any) =>
+      JSON.stringify(Array.from({ length: (opts?.max_tokens ?? 120) / 120 }, () => ({ summary: '这是一段足够长的测试摘要文字。' }))));
+    const send = vi.fn(async () => {});
+
+    await generatePendingSummaries(makeEnv({ NEWS_QUEUE: { send } }));
+
+    // 每篇 2 条队列消息：毒舌点评 + 实体抽取
+    expect(send).toHaveBeenCalledTimes(6);
+  });
+
+  it('aborts remaining batches when a D1 write-quota error bubbles up mid-run', async () => {
+    await db.seed('news_items', Array.from({ length: 40 }, (_, i) => ({
+      source_id: 1, title: `t${i}`, url: `https://example.com/${i}`,
+      content: 'y'.repeat(400), description: null, created_at: new Date().toISOString(),
+    })));
+    // 模拟批次中途插入失败：底层 7500 在 error.cause 链里（Drizzle 包装成 "Failed query"）
+    const realPrepare = db.prepare.bind(db);
+    const pspy = vi.spyOn(db, 'prepare').mockImplementation(((q: string) => {
+      if (q.includes('INSERT OR REPLACE INTO news_summaries')) {
+        throw Object.assign(new Error('Failed query: INSERT OR REPLACE INTO news_summaries'), { cause: new Error("Your account has exceeded D1's free tier daily row write limit. [code: 7500]") });
+      }
+      return realPrepare(q);
+    }) as any);
+    try {
+      callAIMock.mockImplementation(async (_env: any, _prompt: string, opts?: any) =>
+        JSON.stringify(Array.from({ length: (opts?.max_tokens ?? 120) / 120 }, () => ({ summary: '这是一段足够长的测试摘要文字。' }))));
+
+      const r = await generateBatchSummariesForNews(makeEnv({ NEWS_QUEUE: { send: async () => {} } }),
+        Array.from({ length: 40 }, (_, i) => ({ id: i + 1, title: `t${i}`, content: 'y'.repeat(400) })));
+
+      expect(r).toBe(0);
+      // 第一个批次写失败即整轮中止：不再给剩余批次白烧 AI 调用
+      expect(callAIMock).toHaveBeenCalledTimes(1);
+      // 熔断进程内记忆：同一 isolate 的下一轮不再烧任何 AI 调用
+      await generatePendingSummaries(makeEnv({ NEWS_QUEUE: { send: async () => {} } }));
+      expect(callAIMock).toHaveBeenCalledTimes(1);
+      // 非写配额错误不熔断：下一条用例前清掉进程内熔断状态
+      __resetD1WriteCircuit();
+    } finally {
+      pspy.mockRestore();
+    }
   });
 });

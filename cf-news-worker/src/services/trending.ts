@@ -4,6 +4,7 @@ import { getDb } from '../db';
 import { newsItems, trendingTopics, newsSources } from '../db/schema';
 import { loadStopWords } from './stopWordsCache';
 import { callAI } from './aiProvider';
+import { isD1WriteBlocked } from './summarizer';
 
 /**
  * 无 LLM 时的兜底：按标题里的 ASCII 词 + 中文 2-3 字片段计数。
@@ -103,6 +104,10 @@ export async function refreshTrendingTopics(env: Bindings): Promise<{ status: st
 新闻标题：
 ${titles.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
 
+        // D1 写配额熔断期间调 LLM 也写不进结果，纯浪费（2026-12-31 配额打穿实测每 15 分钟白烧一次）
+        if (isD1WriteBlocked()) {
+            return { status: 'skipped', detail: 'd1-write-quota-exhausted' };
+        }
         const llmText = await callAI(env, prompt, { max_tokens: 4096, system_prompt: '你是一个新闻热点分析师。只返回JSON。' });
         let keywords: string[] = [];
         let usedFallback = false;

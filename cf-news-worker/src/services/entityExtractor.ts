@@ -2,8 +2,9 @@ import { sql } from 'drizzle-orm';
 import { Bindings } from '../types';
 import { callAI, getProviderOrder } from './aiProvider';
 import { dbForNews } from './archive';
+import { newsEntities } from '../db/schema';
 
-const ENTITY_PROMPT = '从以下新闻中提取关键实体。输出JSON数组，每项格式: {"type":"person|organization|location|number|event","value":"实体名称","context":"一句话说明"}。提取人物、组织机构、地点、关键数字/金额、重要事件。最多提取15项。\n\n新闻标题：{{TITLE}}\n内容：{{TEXT}}';
+const ENTITY_PROMPT = '从以下新闻中提取关键实体。输出JSON数组，每项格式: {"type":"person|organization|location|number|event","value":"实体名称","context":"一句话说明"}。提取人物、组织机构、地点、关键数字/金额、重要事件。最多提取6项。\n\n新闻标题：{{TITLE}}\n内容：{{TEXT}}';
 const VALID_TYPES = new Set(['person', 'organization', 'location', 'number', 'event']);
 
 type EntityType = 'person' | 'organization' | 'location' | 'number' | 'event';
@@ -51,7 +52,7 @@ function parseEntities(text: string): ExtractedEntity[] | null {
                     ? context.trim().substring(0, 500)
                     : null,
             });
-            if (entities.length >= 15) break;
+            if (entities.length >= 6) break;
         }
         return entities;
     } catch {
@@ -87,10 +88,15 @@ export async function extractEntities(env: Bindings, newsId: number, item: NewsE
     // 与旧行为一致——生产中该场景由 news_id 外键在写入时报错）
     const { db } = await dbForNews(env, newsId);
     await db.run(sql`DELETE FROM news_entities WHERE news_id = ${newsId}`);
-    for (const entity of entities) {
-        await db.run(sql`
-            INSERT OR REPLACE INTO news_entities (news_id, entity_type, entity_value, entity_context)
-            VALUES (${newsId}, ${entity.type}, ${entity.value}, ${entity.context})
-        `);
-    }
+    if (entities.length === 0) return;
+    // 单条多行 INSERT：逐行 upsert 每行各算一次写，15 实体/篇在清积压时一天就能
+    // 烧掉 10 万行写配额（2026-12-31 实测触发 7500 拒写）；上限 6 + 合并成 1 条语句。
+    await db.insert(newsEntities).values(
+        entities.map(e => ({
+            news_id: newsId,
+            entity_type: e.type,
+            entity_value: e.value,
+            entity_context: e.context,
+        }))
+    );
 }

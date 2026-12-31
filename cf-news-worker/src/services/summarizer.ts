@@ -5,8 +5,15 @@ import { eq, and, sql } from 'drizzle-orm';
 import { getDb, type DbClient } from '../db';
 import { newsSummaries, newsAiTake, newsPerspectives, newsItems } from '../db/schema';
 import { loadStopWords } from './stopWordsCache';
-import { dbForNews, fetchNewsBundle } from './archive';
+import { dbForNews, fetchNewsBundle, describeError } from './archive';
 import { getCache, setCache } from './cache';
+
+const WRITE_QUOTA_RE = /7500|daily row write limit/i;
+// Drizzle 把底层 D1 错误包成 "Failed query: ..."，7500 原因文本在 error.cause 链里，
+// 只 String(e) 匹配不到（archive.ts describeError 同因）——必须展开链条。
+const isWriteQuotaError = (e: unknown): boolean => WRITE_QUOTA_RE.test(describeError(e));
+// 摘要每轮扫描上限；一轮打满即视为积压排水期（drain），跳过毒舌/实体等附加富化。
+const SUMMARY_PER_RUN = 40;
 
 function cleanText(text: string): string {
     return text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
@@ -126,9 +133,63 @@ export async function getSummaryBatchSize(env: Bindings): Promise<number> {
     return (await getBatchSizes(env)).small;
 }
 
+// 写配额熔断的进程内记忆：探针写偶尔会在配额已被打穿时仍然成功（D1 计量有延迟，
+// 2026-12-31 14:55 实测探针过了、下一秒插入全拒），所以 mid-run 熔断时同步记下，
+// 同 isolate 后续 cron 轮次直接跳过，不再烧任何 AI 调用。30 分钟自动过期 = 午夜
+// 配额重置后的自愈；isolate 回收等价于清零。
+let d1WritesBlockedUntil = 0;
+const D1_WRITE_BLOCK_MS = 30 * 60 * 1000;
+/** 仅测试用：重置进程内写配额熔断状态 */
+export function __resetD1WriteCircuit(): void {
+    d1WritesBlockedUntil = 0;
+}
+/** 供其他服务（trending 等）在调 LLM 前判断：写不进去时调了也白调 */
+export function isD1WriteBlocked(): boolean {
+    return Date.now() < d1WritesBlockedUntil;
+}
+
+// 进程内 flag 会随 isolate 轮换丢失（2026-12-31 15:20-15:35 实测每个 5 分钟 tick 各烧
+// 1 次 AI 调用），补一层 KV 持久熔断：KV 写免费档 1000/日，12 次/小时绰绰有余。
+// KV 最终一致（传播 ≤60s），最坏情况熔断后首个新 isolate 再多烧 1 次，可接受。
+const KV_QUOTA_KEY = 'd1:write:quota_blocked';
+async function kvMarkBlocked(env: Bindings): Promise<void> {
+    if (!env.KV) return;
+    try {
+        await env.KV.put(KV_QUOTA_KEY, String(Date.now()), { expirationTtl: 2100 });
+    } catch { /* KV 挂了不影响主流程 */ }
+}
+async function kvIsBlocked(env: Bindings): Promise<boolean> {
+    if (!env.KV) return false;
+    try {
+        const v = await env.KV.get(KV_QUOTA_KEY);
+        return !!v && Date.now() - parseInt(v, 10) < D1_WRITE_BLOCK_MS;
+    } catch { return false; }
+}
+
 export async function generateBatchSummariesForNews(
     env: Bindings,
-    items: { id: number; title: string; description?: string; content?: string }[]
+    items: { id: number; title: string; description?: string; content?: string }[],
+    opts?: { drain?: boolean }
+): Promise<number> {
+    try {
+        return await runSummaryBatches(env, items, opts);
+    } catch (e) {
+        // 写配额打穿后每条插入必失败：别让剩余批次继续白烧 AI 调用，整轮中止
+        if (isWriteQuotaError(e)) {
+            console.log('D1 daily write quota exhausted, aborting remaining summary batches:', describeError(e).slice(0, 300));
+            d1WritesBlockedUntil = Date.now() + D1_WRITE_BLOCK_MS;
+            await kvMarkBlocked(env);
+            return 0;
+        }
+        console.log('Summary batch aborted by non-quota write error:', describeError(e).slice(0, 300));
+        throw e;
+    }
+}
+
+async function runSummaryBatches(
+    env: Bindings,
+    items: { id: number; title: string; description?: string; content?: string }[],
+    opts?: { drain?: boolean }
 ): Promise<number> {
     if (items.length === 0) return 0;
     const { large, small } = await getBatchSizes(env);
@@ -139,12 +200,12 @@ export async function generateBatchSummariesForNews(
         let successCount = 0;
         for (let i = 0; i < items.length; i += large) {
             const batch = items.slice(i, i + large);
-            const done = await generateOneBatch(env, batch, { minMaxOutput: batch.length * 120 });
+            const done = await generateOneBatch(env, batch, { minMaxOutput: batch.length * 120, drain: opts?.drain });
             if (done > 0) {
                 successCount += done;
             } else {
                 for (let j = 0; j < batch.length; j += small) {
-                    successCount += await generateOneBatch(env, batch.slice(j, j + small));
+                    successCount += await generateOneBatch(env, batch.slice(j, j + small), { drain: opts?.drain });
                 }
             }
         }
@@ -154,7 +215,7 @@ export async function generateBatchSummariesForNews(
     let successCount = 0;
     for (let i = 0; i < items.length; i += small) {
         const batch = items.slice(i, i + small);
-        successCount += await generateOneBatch(env, batch);
+        successCount += await generateOneBatch(env, batch, { drain: opts?.drain });
     }
     return successCount;
 }
@@ -162,7 +223,7 @@ export async function generateBatchSummariesForNews(
 async function generateOneBatch(
     env: Bindings,
     items: { id: number; title: string; description?: string; content?: string }[],
-    opts?: { minMaxOutput?: number }
+    opts?: { minMaxOutput?: number; drain?: boolean }
 ): Promise<number> {
     const articles: { text: string; tooShort: boolean }[] = items.map(item => {
         const text = cleanText(item.content || item.description || '');
@@ -213,7 +274,7 @@ Return: [{"summary":"<article1 summary>"},{"summary":"<article2 summary>"},...]`
                     await db.update(newsItems)
                         .set({ summary_pending: 0 })
                         .where(eq(newsItems.id, items[i].id));
-                    enqueueTakeAndEntities(env, items[i].id, items[i]);
+                    if (!opts?.drain) enqueueTakeAndEntities(env, items[i].id, items[i]);
                     count++;
                 }
             }
@@ -444,6 +505,28 @@ export async function generatePendingSummaries(env: Bindings): Promise<void> {
     console.log('Generating pending AI summaries...');
     const db = getDb(env);
 
+    // 写配额探针：D1 免费档日写上限（100k rows/day 账号级跨库共享）打穿后一切写入被
+    // 7500 拒绝，cron 仍会每 5 分钟先烧 4+ 次 AI 调用再全数写失败（2026-12-31 清积压
+    // 实测一天 101k 触发）。每轮先做 1 行探针写，被拒即本轮跳过，等 UTC 午夜配额重置；
+    // 探针即熔断，无需持久化状态。其他写错误（偶发）不熔断。
+    // 探针写入偶发穿透（计量延迟）时靠上方 d1WritesBlockedUntil 进程内记忆兜底。
+    if (Date.now() < d1WritesBlockedUntil || (await kvIsBlocked(env))) {
+        console.log('D1 write quota recently exhausted, skipping summary run (in-memory circuit)');
+        return;
+    }
+    try {
+        await setCache(db, 'd1:write:probe', 't', 120);
+    } catch (e) {
+        if (isWriteQuotaError(e)) {
+            console.log('D1 daily write quota exhausted, skipping summary run until midnight UTC');
+            d1WritesBlockedUntil = Date.now() + D1_WRITE_BLOCK_MS;
+            await kvMarkBlocked(env);
+            return;
+        }
+        // 探针异常但不匹配配额：落一笔日志便于排查（不阻塞本轮）
+        console.log('D1 write probe failed (non-quota):', describeError(e).slice(0, 200));
+    }
+
     // 富化扫描 KV 限流：下方 7 天窗口 LENGTH() 扫描原随每 5 分钟 cron 全量执行，
     // 是 D1 行读主要来源之一；改为 15 分钟最多扫一次（KV 时间戳门控）。
     // KV 缺失（部分测试环境）或读写异常 → 退化为每次照常扫描；下方摘要待处理查询不受门控。
@@ -513,7 +596,7 @@ export async function generatePendingSummaries(env: Bindings): Promise<void> {
         AND (LENGTH(COALESCE(content,'')) >= 300 OR LENGTH(COALESCE(description,'')) >= 300)
         AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', '-7 days')
         ORDER BY created_at DESC
-        LIMIT 40
+        LIMIT ${SUMMARY_PER_RUN}
     `);
 
     if (items.length === 0) {
@@ -522,6 +605,8 @@ export async function generatePendingSummaries(env: Bindings): Promise<void> {
     }
 
     console.log(`Found ${items.length} items without summaries`);
-    const done = await generateBatchSummariesForNews(env, items as any);
+    // 排水模式（打满一轮上限）：说明积压很大，跳过毒舌/实体的队列富化——每篇会再烧
+    // 1-2 次 AI 调用 + 数行写入，是写配额爆掉的主因之一；排水结束后新文章照常富化。
+    const done = await generateBatchSummariesForNews(env, items as any, { drain: items.length >= SUMMARY_PER_RUN });
     console.log(`Summary generation complete: ${done}/${items.length}`);
 }
