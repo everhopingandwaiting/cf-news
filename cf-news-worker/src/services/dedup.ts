@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { getDb, getArchiveDb } from '../db';
 import { newsItems } from '../db/schema';
 import { checkQuota, recordUsage, estimateEmbeddingNeurons } from './quota';
+import { describeError } from './archive';
 
 const EMBEDDING_MODELS = [
     '@cf/qwen/qwen3-embedding-0.6b',
@@ -23,7 +24,12 @@ function computeHash(text: string): string {
     return Math.abs(hash).toString(36);
 }
 
-async function checkByHash(env: Bindings, hash: string): Promise<boolean> {
+export function dedupText(title: string, description?: string): string {
+    return normalizeText(`${title} ${description || ''}`);
+}
+
+export async function checkByHash(env: Bindings, text: string): Promise<boolean> {
+    const hash = computeHash(text);
     // 读失败必须放行（fail-open）：D1 读配额耗尽时若在这里抛错，整个抓取轮次
     // 全部 failed、新闻停更（2026-12 事故）。URL 的 ON CONFLICT(url) 仍能在
     // 写侧兜底去重，重复条目最多多写一次 UPDATE。
@@ -46,7 +52,7 @@ async function checkByHash(env: Bindings, hash: string): Promise<boolean> {
         `);
         if (mainHit.length > 0) return true;
     } catch (e) {
-        console.error('dedup: main hash check skipped:', e);
+        console.error(`dedup: main hash check skipped: ${describeError(e)}`);
         return false;
     }
     // 冷热分库：老文章被驱逐后 hash 只在归档侧——新条目（主库 miss）才多这一次探测；
@@ -60,27 +66,39 @@ async function checkByHash(env: Bindings, hash: string): Promise<boolean> {
             `);
             if (archived.length > 0) return true;
         } catch (e) {
-            console.error('dedup: archive hash check skipped:', e);
+            console.error(`dedup: archive hash check skipped: ${describeError(e)}`);
             return false;
         }
     }
     return false;
 }
 
+// Embedding 熔断：配额用完（4006）/ 子请求超限时每次 AI 调用都会立刻报错，不熔断
+// 则每条文章仍要白试 2 个模型 ×（查重 + 写入）= 4 个子请求（2026-12 实测）
+let embeddingCooldownUntil = 0;
+const EMBEDDING_COOLDOWN_MS = 10 * 60_000;
+const QUOTA_ERROR = /4006|daily free allocation|Too many (?:API requests|subrequests)|insufficient_quota/i;
+
 async function generateEmbedding(env: Bindings, text: string): Promise<number[] | null> {
+    if (Date.now() < embeddingCooldownUntil) return null;
     for (const model of EMBEDDING_MODELS) {
         try {
             const embedding = await env.AI.run(model, { text: [text] });
             const vector = embedding.data[0];
             if (vector) return vector;
         } catch (e) {
-            console.error(`Embedding failed with ${model}:`, e);
+            console.error(`Embedding failed with ${model}: ${describeError(e)}`);
+            if (QUOTA_ERROR.test(describeError(e))) {
+                embeddingCooldownUntil = Date.now() + EMBEDDING_COOLDOWN_MS;
+                console.error(`Embedding quota/limit hit — skipping embeddings until ${new Date(embeddingCooldownUntil).toISOString()}`);
+                break;
+            }
         }
     }
     return null;
 }
 
-async function checkByVector(env: Bindings, text: string): Promise<boolean> {
+export async function checkByVector(env: Bindings, text: string): Promise<boolean> {
     if (!env.VECTORIZE) return false;
 
     const tokenEstimate = Math.ceil(text.length / 4);
@@ -105,15 +123,14 @@ async function checkByVector(env: Bindings, text: string): Promise<boolean> {
 }
 
 export async function checkDuplicate(env: Bindings, title: string, description?: string): Promise<boolean> {
-    const normalized = normalizeText(`${title} ${description || ''}`);
-    const hash = computeHash(normalized);
+    const text = dedupText(title, description);
 
-    if (await checkByHash(env, hash)) return true;
-    return checkByVector(env, normalized);
+    if (await checkByHash(env, text)) return true;
+    return checkByVector(env, text);
 }
 
 export async function storeDedupHash(env: Bindings, newsId: number, title: string, description?: string): Promise<void> {
-    const normalized = normalizeText(`${title} ${description || ''}`);
+    const normalized = dedupText(title, description);
     const hash = computeHash(normalized);
     const db = getDb(env);
 

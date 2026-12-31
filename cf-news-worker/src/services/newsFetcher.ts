@@ -1,6 +1,6 @@
 import { Bindings, NewsSource } from '../types';
 import { indexNewsItem } from './tokenizer';
-import { checkDuplicate, storeDedupHash } from './dedup';
+import { checkByHash, checkByVector, dedupText, storeDedupHash } from './dedup';
 import { existsArchivedUrl, describeError } from './archive';
 import { uploadNewsItem } from './aiSearch';
 import { getCache, incrementCache, setCache, NEWS_ACTIVE_COUNT_KEY } from './cache';
@@ -8,6 +8,7 @@ import { fetchWithBrowser, needsBrowser } from './browserFetcher';
 import { getScraper } from './scraper';
 import { eq, sql } from 'drizzle-orm';
 import { getDb } from '../db';
+import { getConfigInt } from './aiProvider';
 import { newsSources } from '../db/schema';
 
 interface RSSItem {
@@ -278,6 +279,8 @@ export function sanitizeDescription(desc: string | undefined): string | undefine
 }
 
 const classifyCache = new Map<string, string>();
+const CLASSIFY_MODEL = '@cf/zai-org/glm-4.7-flash';
+const CLASSIFY_CATEGORIES = ['tech', 'ai', 'news', 'finance', 'entertainment', 'stocks', 'funds'];
 
 async function batchClassifyCategories(
     env: Bindings,
@@ -303,33 +306,43 @@ async function batchClassifyCategories(
         if (uncached.length === 0) continue;
 
         try {
-            const prompt = `Classify each news title into exactly one category: tech, ai, news, finance, entertainment, stocks, funds\n\n...`;
-            const result = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
-                prompt, max_tokens: uncached.length * 4, temperature: 0.1,
+            // 模型必须还在 Workers AI 目录里：上一代写死的 llama-3.1-8b 2026-05 下线后
+            // 每批都 5028 失败，且旧 prompt 是个没拼标题的残缺模板，分类从未生效过
+            const lines = uncached.map(j => `${batch[j].title} — ${(batch[j].description || '').slice(0, 120)}`.slice(0, 200));
+            const prompt = `Classify each news item into exactly one category: ${CLASSIFY_CATEGORIES.join(', ')}.\n\n`
+                + lines.map((line, i) => `${i + 1}. ${line}`).join('\n')
+                + `\n\nReturn only a JSON array of ${uncached.length} lowercase category strings in the same order, e.g. ["tech","ai","news"].`;
+            const result = await env.AI.run(CLASSIFY_MODEL, {
+                prompt, max_tokens: 400 + uncached.length * 8, temperature: 0.1,
                 gateway: { id: 'default', cacheTtl: 86400, skipCache: false },
-            }) as { response: string };
+            }) as { response?: string; output_text?: string; choices?: { message?: { content?: string } }[] } | string;
 
-            const text = (result.response || '').trim();
-            const jsonMatch = text.match(/\[[\s\S]*\]/);
-            if (!jsonMatch) continue;
-            const parsed = JSON.parse(jsonMatch[0]);
+            const text = (typeof result === 'string' ? result : result.response ?? result.choices?.[0]?.message?.content ?? result.output_text ?? '').trim();
+            // 取最后一个不含嵌套括号的 [...]：推理型模型可能先输出一段分析文字
+            const arrays = text.match(/\[[^\[\]]*\]/g);
+            if (!arrays) {
+                console.error(`Classify parse failed for ${source.name} batch ${start}: ${text.slice(0, 200)}`);
+                continue;
+            }
+            const parsed = JSON.parse(arrays[arrays.length - 1]);
             if (!Array.isArray(parsed)) continue;
-            const valid = ['tech', 'ai', 'news', 'finance', 'entertainment', 'stocks', 'funds'];
             for (let k = 0; k < parsed.length && k < uncached.length; k++) {
                 const cat = String(parsed[k]).toLowerCase();
-                const matched = valid.find(v => cat.includes(v));
+                const matched = CLASSIFY_CATEGORIES.find(v => cat.includes(v));
                 const finalCat = matched || source.category;
                 categories[start + uncached[k]] = finalCat;
                 const cacheText = `${batch[uncached[k]].title} ${batch[uncached[k]].description || ''}`;
                 classifyCache.set(cacheText, finalCat);
             }
         } catch (e) {
-            console.error(`Batch classify failed for ${source.name} batch ${start}:`, e);
+            console.error(`Batch classify failed for ${source.name} batch ${start}: ${describeError(e)}`);
+            // 配额用完 / 子请求超限不会只坏一批：继续跑只会把 invocation 剩余的子请求
+            // 额度烧光（1492 条的 feed 要 50 批，之后的入库/摘要入队全部被拒）
+            break;
         }
     }
     return categories;
 }
-
 /**
  * 抓取结果。error 为"抓取/解析阶段失败的原因"——以前所有失败都 return []，
  * processSource 只能记 error: null，和"源确实没有新条目"无法区分。
@@ -418,22 +431,50 @@ async function fetchFeed(env: Bindings, source: NewsSource): Promise<FeedFetchRe
     }
 }
 
+type ExistingRow = {
+    id: number; dedup_hash: string | null; category: string; title: string;
+    description: string | null; content: string | null; image_url: string | null; published_at: string | null;
+};
+
 async function saveNewsItems(
-    env: Bindings, source: NewsSource, items: RSSItem[], categories: string[], skipSummary = false,
+    env: Bindings, source: NewsSource, items: RSSItem[], skipSummary = false,
 ): Promise<FetchStats> {
-    let savedCount = 0;
     const stats: FetchStats = {
         items: items.length, saved: 0, skippedDedup: 0, skippedArchived: 0, failed: 0, error: null,
     };
-    const newItems: { id: number; title: string; description?: string; content?: string; url?: string }[] = [];
-    const imageLessItems: { id: number; title: string; category: string }[] = [];
     const db = getDb(env);
+    // 免费档每个 invocation 只有 50 个子请求（AI / Vectorize / AI Search / 队列投递
+    // 都算，D1 另计 1000 次）。一条全新文章要向量查重 2 + 写去重向量 2 + AI Search
+    // 上传 1 + 摘要/配图入队 2 ≈ 7 个，超限后上传与入队被静默拒绝、整轮快照被冲掉
+    //（OpenAI Blog 2026-12 实测）。每轮只收前 N 条新的，其余留给后续轮次 ——
+    // 已入库的按 hash/URL 判重只花 D1，所以积压会自然排空。
+    const maxNew = await getConfigInt(env, 'fetch.max_new_per_run', 6);
 
-    for (let i = 0; i < items.length; i++) {
-        const item = items[i];
+    // 第一遍只做查重，筛出真正要写的条目：hash 命中只花 D1；按 URL 已在主库的
+    //（含入库了但去重向量没写成的"消失条目"）不再花 AI/Vectorize 子请求重复判定
+    const fresh: RSSItem[] = [];
+    const existing: { item: RSSItem; row: ExistingRow }[] = [];
+    for (const item of items) {
+        if (fresh.length >= maxNew) {
+            console.log(`Reached fetch.max_new_per_run=${maxNew}, leaving the rest for the next run`);
+            break;
+        }
         try {
-            const isDup = await checkDuplicate(env, item.title, item.description);
-            if (isDup) {
+            const text = dedupText(item.title, item.description);
+            if (await checkByHash(env, text)) {
+                stats.skippedDedup++;
+                continue;
+            }
+            const found = await db.all<ExistingRow>(sql`
+                SELECT id, dedup_hash, category, title, description, content, image_url, published_at
+                FROM news_items WHERE url = ${item.link} LIMIT 1
+            `);
+            if (found.length > 0) {
+                stats.skippedDedup++;
+                existing.push({ item, row: found[0] });
+                continue;
+            }
+            if (await checkByVector(env, text)) {
                 stats.skippedDedup++;
                 continue;
             }
@@ -443,8 +484,45 @@ async function saveNewsItems(
                 stats.skippedArchived++;
                 continue;
             }
+            fresh.push(item);
+        } catch (error) {
+            stats.failed++;
+            stats.error = describeError(error);
+            console.error(`Error checking item: ${describeError(error)}`);
+        }
+    }
 
-            const category = categories[i] || source.category;
+    // 只对要入库的新条目分类：一批 1 个 AI 子请求（以前对 feed 前 100 条每轮都分
+    // 类，模型下线后每轮白烧 1–4 个子请求）
+    const categories = await batchClassifyCategories(env, source, fresh);
+    const writes: { item: RSSItem; category: string; prev: ExistingRow | null }[] = [
+        ...existing.map(e => ({ item: e.item, category: e.row.category, prev: e.row })),
+        ...fresh.map((item, i) => ({ item, category: categories[i] || source.category, prev: null })),
+    ];
+
+    const newItems: { id: number; title: string; description?: string; content?: string; url?: string }[] = [];
+    const imageLessItems: { id: number; title: string; category: string }[] = [];
+    let backfilled = 0;
+    for (const { item, category, prev } of writes) {
+        try {
+            if (prev) {
+                // 已入库且内容没变的条目不再写：以前每轮对 feed 里每条老文章各发一次
+                // UPDATE，一天上万次空写，占的是 D1 写入配额
+                const unchanged = prev.title === item.title
+                    && (prev.description ?? null) === (item.description ?? null)
+                    && (prev.content ?? null) === (item.content ?? null)
+                    && (prev.image_url ?? null) === (item.image ?? null)
+                    && !!prev.published_at;
+                if (unchanged) {
+                    // "消失条目"回填去重 hash（每轮最多 5 条），之后每轮只花一次 hash 查询
+                    if (!prev.dedup_hash && backfilled < 5) {
+                        backfilled++;
+                        storeDedupHash(env, prev.id, item.title, item.description).catch(e => console.error(`Dedup failed:`, e));
+                    }
+                    continue;
+                }
+            }
+
             // 无 pubDate 的源（澎湃/知乎这类第三方 RSS 桥）以前会得到 NULL，导致文章
             // 不进日报、时间线、趋势——统一用抓取时刻兜底。重抓已有行时不覆盖原值
             // （见下方 ON CONFLICT），避免老文章被"顶"到今天。
@@ -454,7 +532,7 @@ async function saveNewsItems(
             // 下恒 > 0，会把老文章重抓也算成新增）
             const createdAt = new Date().toISOString();
             const rows = await db.all<{ id: number; created_at: string }>(sql`
-                INSERT INTO news_items 
+                INSERT INTO news_items
                 (source_id, title, url, description, content, image_url, category, published_at, created_at)
                 VALUES (${source.id}, ${item.title}, ${item.link}, ${item.description || null}, ${item.content || null}, ${item.image || null}, ${category}, ${publishedAt}, ${createdAt})
                 ON CONFLICT(url) DO UPDATE SET
@@ -467,11 +545,9 @@ async function saveNewsItems(
             `);
             const row = rows[0];
 
-            const isNew = !!row && row.created_at === createdAt;
-            if (isNew) savedCount++;
-
             // 后续索引/上传只对新行做：老行早已建过 FTS/去重向量/AI Search
-            if (row && row.id > 0 && isNew) {
+            if (row && row.id > 0 && row.created_at === createdAt) {
+                stats.saved++;
                 newItems.push({ id: row.id, title: item.title, description: item.description, content: item.content, url: item.link });
                 if (!item.image) {
                     imageLessItems.push({ id: row.id, title: item.title, category });
@@ -483,14 +559,15 @@ async function saveNewsItems(
         } catch (error) {
             stats.failed++;
             stats.error = describeError(error);
-            if (!String(error).includes('UNIQUE')) console.error(`Error saving item:`, error);
+            // 原因必须进日志：Workers Logs 对 Error 对象只留栈不留 message（2026-12 排障时看不到 D1 错误文本）
+            if (!String(error).includes('UNIQUE')) console.error(`Error saving item: ${describeError(error)}`);
         }
     }
 
-    if (savedCount > 0) {
+    if (stats.saved > 0) {
         // 维护新闻总数计数器（kv_cache）：默认列表页 total 在 TTL 内免于全表 COUNT；
         // 增量只加值不动 TTL，过期后由路由侧 remember() 自动重算真实值
-        incrementCache(getDb(env), NEWS_ACTIVE_COUNT_KEY, savedCount)
+        incrementCache(getDb(env), NEWS_ACTIVE_COUNT_KEY, stats.saved)
             .catch(e => console.error('Counter increment failed:', e));
     }
 
@@ -517,22 +594,22 @@ async function saveNewsItems(
             });
         }
     }
-    stats.saved = savedCount;
     return stats;
 }
-
 async function processSource(env: Bindings, source: NewsSource, skipSummary: boolean): Promise<number> {
     const t0 = Date.now();
     const db = getDb(env);
     try {
         console.log(`Fetching ${source.name}...`);
         const { items: rawItems, error: feedError } = await fetchFeed(env, source);
-        const items = rawItems.filter(it => !isNoiseTitle(it.title));
+        // 整站索引型 feed（OpenAI Blog 1492 条）每轮只看最新的 N 条：每条的查重/分类
+        // 都要花 invocation 的请求额度，老条目本来也早已入库
+        const maxItems = await getConfigInt(env, 'fetch.max_items_per_run', 100);
+        const items = rawItems.filter(it => !isNoiseTitle(it.title)).slice(0, maxItems);
         const fetchMs = Date.now() - t0;
         console.log(`[${fetchMs}ms] Got ${items.length} items from ${source.name}`);
 
-        const categories = await batchClassifyCategories(env, source, items);
-        const stats = await saveNewsItems(env, source, items, categories, skipSummary);
+        const stats = await saveNewsItems(env, source, items, skipSummary);
         if (feedError) stats.error = feedError;
         console.log(
             `[${Date.now() - t0}ms] Saved ${stats.saved}/${stats.items} from ${source.name}`

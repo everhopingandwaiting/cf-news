@@ -13,6 +13,9 @@ export async function fetchWithBrowser(env: Bindings, url: string): Promise<stri
         });
         if (!resp.ok) {
             console.error(`Browser rendering failed for ${url}: ${resp.status}`);
+            // 未读的绑定响应体会让队列 invocation 返回后仍挂到 exceededWallTime（15 分钟），
+            // 期间整条队列不派发 —— 必须显式取消
+            await resp.body?.cancel().catch(() => {});
             return null;
         }
         const html = await resp.text();

@@ -202,6 +202,24 @@ describe('newsFetcher ingestion telemetry', () => {
         expect(stats?.error).toContain('429');
     });
 
+    it('cancels the browser response body when rendering fails, then falls back to direct fetch', async () => {
+        await db.seed('news_sources', [
+            { id: 108, name: 'Sspai', feed_url: 'https://sspai.com/feed', category: 'tech', language: 'zh' },
+        ]);
+        // 线上 2026-12-31：浏览器渲染 404 的响应体没人读，队列 invocation 返回后仍被挂了
+        // 15 分钟（exceededWallTime），期间整条队列不派发。必须显式取消未读的绑定响应体。
+        const browserResp = new Response('not found', { status: 404 });
+        const cancel = vi.spyOn(browserResp.body!, 'cancel');
+        const browserEnv = { ...env, BROWSER: { fetch: async () => browserResp } };
+        vi.stubGlobal('fetch', async () => rssResponse(
+            '<item><title>Sspai post</title><link>https://sspai.com/1</link><description>d</description></item>',
+        ));
+
+        const saved = await fetchSourceNews(browserEnv, 108);
+        expect(saved).toBe(1);
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
     it('ingests via the RSS bridge even when the site url matches a scraper', async () => {
         await db.seed('news_sources', [{
             id: 105, name: '澎湃新闻', url: 'https://www.thepaper.cn',
@@ -235,6 +253,119 @@ describe('newsFetcher ingestion telemetry', () => {
 
         const row = await db.prepare('SELECT published_at FROM news_items WHERE url = ?').bind('https://refetch.test/a').first() as { published_at: string };
         expect(row.published_at).toBe('2026-01-02T03:04:05.000Z');
+    });
+
+    it('caps new items per run so one invocation stays under the internal API request limit', async () => {
+        // "Too many API requests by single Worker invocation"：全新文章每条要 ~15 次
+        // 绑定请求（去重/归档查重/入库/索引/向量/AI Search），大 feed 一轮抓完必超 1000
+        await db.seed('news_sources', [
+            { id: 135, name: 'BigFeed', feed_url: 'https://big.test/rss', category: 'news', language: 'en' },
+        ]);
+        await db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('fetch.max_new_per_run', '2')").run();
+        const feed = [1, 2, 3, 4]
+            .map(n => `<item><title>Big story ${n}</title><link>https://big.test/${n}</link><description>d</description></item>`)
+            .join('');
+        vi.stubGlobal('fetch', async () => rssResponse(feed));
+
+        await fetchSourceNews(env, 135);
+        expect(await db.prepare('SELECT COUNT(*) AS n FROM news_items WHERE source_id = 135').first()).toEqual({ n: 2 });
+        expect(await readFetchStats(env, 135)).toMatchObject({ items: 4, saved: 2, failed: 0 });
+
+        // 下一轮接着收剩下的（已入库的按 hash 判重，各 1 次请求）
+        await fetchSourceNews(env, 135);
+        expect(await db.prepare('SELECT COUNT(*) AS n FROM news_items WHERE source_id = 135').first()).toEqual({ n: 4 });
+        expect(await readFetchStats(env, 135)).toMatchObject({ items: 4, saved: 2, skippedDedup: 2, failed: 0 });
+    });
+
+    it('stops classifying after the first failed batch', async () => {
+        // 每批 AI 调用都占一个子请求：首批就失败（配额/超限）时其余批只会烧光 invocation 额度
+        await db.seed('news_sources', [
+            { id: 136, name: 'ClassifySrc', feed_url: 'https://classify.test/rss', category: 'news', language: 'en' },
+        ]);
+        await db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('fetch.max_new_per_run', '50')").run();
+        const classifyCalls: string[] = [];
+        const run = env.AI.run;
+        env.AI.run = async (model: string, input?: any) => {
+            if (input?.prompt) { classifyCalls.push(model); throw new Error('4006: used up your daily free allocation'); }
+            return run(model, input);
+        };
+        vi.stubGlobal('fetch', async () => rssResponse([1, 2, 3]
+            .map(n => `<item><title>Classify story ${n}</title><link>https://classify.test/${n}</link><description>d</description></item>`)
+            .join('')));
+
+        await fetchSourceNews(env, 136);
+        expect(classifyCalls).toHaveLength(1);
+        expect(await readFetchStats(env, 136)).toMatchObject({ items: 3, saved: 3, failed: 0 });
+    });
+
+    it('only processes the newest fetch.max_items_per_run feed entries', async () => {
+        await db.seed('news_sources', [
+            { id: 137, name: 'IndexFeed', feed_url: 'https://index.test/rss', category: 'news', language: 'en' },
+        ]);
+        await db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('fetch.max_new_per_run', '50')").run();
+        await db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('fetch.max_items_per_run', '3')").run();
+        vi.stubGlobal('fetch', async () => rssResponse([1, 2, 3, 4, 5]
+            .map(n => `<item><title>Index story ${n}</title><link>https://index.test/${n}</link><description>d</description></item>`)
+            .join('')));
+
+        await fetchSourceNews(env, 137);
+        expect(await readFetchStats(env, 137)).toMatchObject({ items: 3, saved: 3, failed: 0 });
+        expect(await db.prepare('SELECT COUNT(*) AS n FROM news_items WHERE source_id = 137').first()).toEqual({ n: 3 });
+    });
+
+    it('classifies only the new items and stores the model categories', async () => {
+        await db.seed('news_sources', [
+            { id: 138, name: 'CatSrc', feed_url: 'https://cat.test/rss', category: 'news', language: 'en' },
+        ]);
+        const run = env.AI.run;
+        const classifyPrompts: string[] = [];
+        env.AI.run = async (model: string, input?: any) => {
+            if (input?.prompt) {
+                // 推理型模型的真实返回形态：分析文字在前、OpenAI 兼容结构
+                classifyPrompts.push(input.prompt);
+                return { choices: [{ message: { content: 'Let me think. ["ai","stocks"]' } }] };
+            }
+            return run(model, input);
+        };
+        const feed = () => rssResponse(['Model launch', 'Index rallies']
+            .map(n => `<item><title>${n}</title><link>https://cat.test/${encodeURIComponent(n)}</link><description>d</description></item>`)
+            .join(''));
+        vi.stubGlobal('fetch', async () => feed());
+
+        await fetchSourceNews(env, 138);
+        const rows = (await db.prepare('SELECT category FROM news_items WHERE source_id = 138 ORDER BY id').all<{ category: string }>()).results;
+        expect(rows.map(r => r.category)).toEqual(['ai', 'stocks']);
+        expect(classifyPrompts).toHaveLength(1);
+        expect(classifyPrompts[0]).toContain('1. Model launch');
+
+        // 第二轮：条目都已入库 → 只做 hash/URL 判重，不再调用分类模型
+        await fetchSourceNews(env, 138);
+        expect(classifyPrompts).toHaveLength(1);
+        expect(await readFetchStats(env, 138)).toMatchObject({ items: 2, saved: 0, skippedDedup: 2, failed: 0 });
+    });
+
+    it('skips the vector check for stored items that lack a dedup hash, then backfills it', async () => {
+        await db.seed('news_sources', [
+            { id: 139, name: 'HashlessSrc', feed_url: 'https://hashless.test/rss', category: 'news', language: 'en' },
+        ]);
+        // "消失条目"：入库了但去重 hash 没写成（当时 invocation 的 D1 请求额度超限）
+        await db.seed('news_items', [
+            { id: 9201, source_id: 139, title: 'Hashless', url: 'https://hashless.test/a', description: 'd', published_at: '2026-01-02T03:04:05.000Z', is_deleted: 0 },
+        ]);
+        const run = env.AI.run;
+        let aiCalls = 0;
+        env.AI.run = async (model: string, input?: any) => { aiCalls++; return run(model, input); };
+        vi.stubGlobal('fetch', async () => rssResponse(
+            '<item><title>Hashless</title><link>https://hashless.test/a</link><description>d</description><pubDate>Fri, 30 Oct 2026 08:00:00 GMT</pubDate></item>',
+        ));
+
+        await fetchSourceNews(env, 139);
+
+        // 只有回填 hash 的那一次 embedding：没有分类调用，也没有向量查重
+        expect(aiCalls).toBe(1);
+        const row = await db.prepare('SELECT dedup_hash FROM news_items WHERE id = 9201').first() as { dedup_hash: string | null };
+        expect(row.dedup_hash).toBeTruthy();
+        expect(await readFetchStats(env, 139)).toMatchObject({ items: 1, saved: 0, skippedDedup: 1, failed: 0 });
     });
 });
 

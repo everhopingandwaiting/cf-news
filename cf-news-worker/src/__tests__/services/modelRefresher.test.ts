@@ -94,6 +94,27 @@ describe('modelRefresher reconcile (目录校准)', () => {
     expect(row.enabled).toBe(0);
   });
 
+  it('keeps an unlisted model enabled when it has a success in the evidence window (zhipu glm-4-flash-250414 case)', async () => {
+    await seedProvider('testprov', [{ model_id: 'unlisted-but-alive' }, { model_id: 'unlisted-and-dead' }]);
+    await db.seed('ai_call_log', [{
+      provider: 'testprov', model: 'unlisted-but-alive', success: 1, created_at: new Date().toISOString(),
+    }]);
+    stubFetch(makeEnv(), []); // /models no longer lists either one
+    const env = makeEnv({ TEST_KEY: 'key' });
+
+    const result = await refreshModelCatalog(env);
+    expect(result.reconciled).not.toContain('disable:testprov/unlisted-but-alive');
+    expect(result.reconciled).toContain('disable:testprov/unlisted-and-dead');
+
+    const { results: rows } = await db.prepare(
+      "SELECT model_id, enabled FROM provider_models WHERE provider = 'testprov'",
+    ).all<any>();
+    expect(Object.fromEntries(rows.map(r => [r.model_id, r.enabled]))).toEqual({
+      'unlisted-but-alive': 1,
+      'unlisted-and-dead': 0,
+    });
+  });
+
   it('skips a provider when no API key is present (getProviderInfo returns null)', async () => {
     await seedProvider('testprov');
     stubFetch(makeEnv(), [{ id: 'some-model', type: 'text' }]);

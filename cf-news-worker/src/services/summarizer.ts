@@ -85,7 +85,8 @@ export async function generateSummaryForNews(env: Bindings, newsId: number, item
 //   large — 只有大 context / 大 max_output 的模型（如 zen 1M）能处理，
 //           输出上限充足时一次塞入更多文章，减少请求次数对抗限流。
 const DEFAULT_BATCH_SIZE = 10;
-const SMALL_BATCH_MAX = 30;   // 小批量上限：deepseek-v4-flash 8K 输出可处理 30 篇
+const SMALL_BATCH_MAX = 10;   // 小批量上限：免费档模型输出慢（智谱 glm-4-flash 实测 ~28 token/s），
+                              // 10 篇 ≈ 900 token ≈ 32s；按 context/max_output 算出的 30 篇必超时
 const LARGE_BATCH_MAX = 60;   // 大批量上限：zen 1M / sensenova 131K 模型可容纳；60+ 数组模型漏条概率高
 const LARGE_MIN_OUTPUT = 4800; // = LARGE_BATCH_MAX × 80：只有输出预算能服务整个大 batch 的模型才配 large，
                                // 否则大 batch 会输出截断 → JSON 解析失败 → 白走一遍 provider 链
@@ -192,6 +193,9 @@ Return: [{"summary":"<article1 summary>"},{"summary":"<article2 summary>"},...]`
     const result = await callAI(env, batchPrompt, {
         max_tokens: items.length * 120,
         temperature: 0.3,
+        // 默认 30s 超时对慢速免费模型不够：10 篇批量约需 30-45s（2026-12-30 实测
+        // 30 篇批次在 zhipu/freemodel 上全部 30000ms 超时，摘要覆盖率跌到 7.7%）
+        timeout_ms: 90000,
         // 大 batch 时只让 max_output 充足的模型（zen 1M）参与，防输出截断
         ...(opts?.minMaxOutput ? { min_max_output: opts.minMaxOutput } : {}),
     });

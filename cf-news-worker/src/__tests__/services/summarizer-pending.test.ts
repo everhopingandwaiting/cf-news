@@ -98,6 +98,27 @@ describe('generatePendingSummaries filtering', () => {
     expect(callAI).toHaveBeenCalled();
   });
 
+  it('splits pending items into 10-article batches, each with a 90s timeout', async () => {
+    // 2026-12-30：30 篇批次在慢速免费模型（~28 token/s）上全部 30s 超时 → 摘要覆盖率 7.7%
+    await db.exec("INSERT OR REPLACE INTO app_config (key, value) VALUES ('provider_order', 'testprov')");
+    await db.seed('provider_models', [
+      { provider: 'testprov', model_id: 'slow-free-model', score: 90, enabled: 1, type: 'text', context_size: 131072, max_output: 4096 },
+    ]);
+    await db.seed('news_items', Array.from({ length: 23 }, (_, i) => ({
+      source_id: 1, title: `t${i}`, url: `https://example.com/${i}`,
+      content: 'y'.repeat(400), description: null, created_at: new Date().toISOString(),
+    })));
+    callAIMock.mockImplementation(async (_env: any, _prompt: string, opts?: any) =>
+      JSON.stringify(Array.from({ length: (opts?.max_tokens ?? 120) / 120 }, () => ({ summary: '这是一段足够长的测试摘要文字。' }))));
+
+    await generatePendingSummaries(makeEnv({ NEWS_QUEUE: { send: async () => {} } }));
+
+    expect(callAIMock.mock.calls.map(c => [c[2].max_tokens, c[2].timeout_ms]))
+      .toEqual([[1200, 90000], [1200, 90000], [360, 90000]]);
+    const { results: done } = await db.prepare('SELECT COUNT(*) AS n FROM news_summaries').all<any>();
+    expect(done[0].n).toBe(23);
+  });
+
   it('skips the enrichment scan when the KV 15-minute throttle is fresh', async () => {
     await seedNewsItem({ title: 'short', url: 'https://example.com/short', content: 'x'.repeat(50), description: null });
     const kv = {

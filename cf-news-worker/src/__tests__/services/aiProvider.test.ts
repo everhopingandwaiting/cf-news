@@ -4,7 +4,7 @@ import { resetDb } from '../../db';
 import {
   getConfig, getConfigInt, getProviderOrder, getModels, getModelSpecs, getAvailableModelSpecs,
   getProviderInfo, getFailed, markFailed, getAvailableModels, doOpenAICompat, doCF, callAI,
-  markProviderFailed, isProviderBlocked, probeZenFree,
+  markProviderFailed, isProviderBlocked,
 } from '../../services/aiProvider';
 import type { Bindings } from '../../types';
 
@@ -331,33 +331,6 @@ describe('aiProvider direct calls', () => {
   });
 });
 
-describe('probeZenFree daily guard', () => {
-  beforeEach(() => {
-    resetDb();
-    db = new MockD1();
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('probes once per UTC day and records the result in kv_cache', async () => {
-    const fetchMock = vi.fn(async () => new Response('{"type":"error"}', {
-      status: 429, headers: { 'Content-Type': 'application/json' },
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    await probeZenFree(makeEnv());
-    await probeZenFree(makeEnv()); // 同日第二次：dateKey 守卫，不再发请求
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const snap = JSON.parse(String((await db.prepare(
-      "SELECT value FROM kv_cache WHERE cache_key = 'zen:probe:last'",
-    ).first<any>()).value));
-    expect(snap).toMatchObject({ status: 429, ok: false });
-  });
-});
-
 describe('aiProvider callAI chain', () => {
   beforeEach(() => {
     resetDb();
@@ -393,6 +366,32 @@ describe('aiProvider callAI chain', () => {
       ['groq', 0],
       ['cloudflare', 1],
     ]);
+  });
+
+  it('caps the Workers AI fallback at 40 successful calls per day and keeps the chain moving', async () => {
+    await db.exec("INSERT OR REPLACE INTO app_config (key, value) VALUES ('provider_order', 'groq,cloudflare')");
+    await db.seed('providers', [
+      { name: 'groq', base_url: 'https://api.groq.com/openai/v1', api_key_env: 'GROQ_API_KEY', enabled: 1, expires_at: null },
+    ]);
+    await db.seed('provider_models', [
+      { provider: 'groq', model_id: 'groq-model', score: 90, enabled: 1, type: 'text' },
+      { provider: 'cloudflare', model_id: '@cf/llama', score: 90, enabled: 1, type: 'text' },
+    ]);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('bad', { status: 500 })));
+    const today = new Date().toISOString().slice(0, 10);
+    const counterKey = `ai:cloudflare:${today}`;
+    const readCounter = async () => Number((await db.prepare('SELECT value FROM kv_cache WHERE cache_key = ?').bind(counterKey).first<any>())?.value);
+
+    // 成功一次 → 计数器 +1
+    expect(await callAI(makeEnv({ GROQ_API_KEY: 'key' }), 'summarize this')).toBe('mock ai');
+    expect(await readCounter()).toBe(1);
+
+    // 当天已用满 → 不再调用 Workers AI（AI.run 未被调用），链路继续往后找
+    const expires = Math.floor(Date.now() / 1000) + 86400;
+    await db.exec(`INSERT OR REPLACE INTO kv_cache (cache_key, value, expires_at) VALUES ('${counterKey}', '40', ${expires})`);
+    const run = vi.fn(async () => ({ response: 'should not be reached' }));
+    expect(await callAI(makeEnv({ GROQ_API_KEY: 'key', AI: { run } }), 'summarize this')).toBeNull();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('returns null when every provider fails', async () => {

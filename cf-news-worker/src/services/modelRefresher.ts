@@ -283,6 +283,21 @@ export async function refreshModelCatalog(env: Bindings): Promise<{ reconciled: 
         return { reconciled: [], probed: [], pruned: [] };
     }
 
+    // 证据统计只查一次：④ 裁剪与 ① 失效判定共用同一窗口
+    const windowDays = await getConfigInt(env, 'model_sync_summary_window_days', DEFAULT_SUMMARY_WINDOW_DAYS);
+    const windowStart = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000).toISOString();
+    const stats = await db.all<{ provider: string; model: string; attempts: number; successes: number }>(sql`
+        SELECT provider, model, COUNT(*) AS attempts, SUM(success) AS successes
+        FROM ai_call_log
+        WHERE created_at >= ${windowStart}
+          AND model IS NOT NULL
+        GROUP BY provider, model
+    `);
+    // 近窗口内成功过的模型视为「仍在服务」——/models 未列出 ≠ 下架：智谱
+    // glm-4-flash-250414 已从 /models 消失却照常返回 200（2026-12-30 实测），按
+    // 「未列出即失效」关掉它之后整条链只剩撞神经元日帽的 cloudflare，摘要覆盖率跌到 7.7%
+    const proven = new Set(stats.filter(s => Number(s.successes) > 0).map(s => `${s.provider}:${s.model}`));
+
     // 游标轮转 + 时间预算：一次 run 只推进 N 家，剩下的下次继续
     const providersPerRun = Math.max(1, await getConfigInt(env, 'model_sync_providers_per_run', DEFAULT_PROVIDERS_PER_RUN));
     const visits = Math.min(providersPerRun, providersToSync.length);
@@ -311,10 +326,10 @@ export async function refreshModelCatalog(env: Bindings): Promise<{ reconciled: 
 
         const providerCatalog = catalog.get(provider) || new Map();
 
-        // ① 失效：目录 enabled=1 但 live 没有 → 禁用（永远无法成功）
+        // ① 失效：目录 enabled=1 但 live 没有、且近窗口无成功证据 → 禁用（永远无法成功）
         for (const [modelId, meta] of providerCatalog.entries()) {
             if (meta.enabled !== 1) continue;
-            if (!liveById.has(modelId)) {
+            if (!liveById.has(modelId) && !proven.has(`${provider}:${modelId}`)) {
                 await db.update(providerModels)
                     .set({ enabled: 0 })
                     .where(sql`provider = ${provider} AND model_id = ${modelId}`);
@@ -397,16 +412,7 @@ export async function refreshModelCatalog(env: Bindings): Promise<{ reconciled: 
     }
 
     // ④ 证据裁剪：对启用中的模型，若近期尝试足够但成功率≈0 → 禁用
-    const windowDays = await getConfigInt(env, 'model_sync_summary_window_days', DEFAULT_SUMMARY_WINDOW_DAYS);
     const minAttempts = await getConfigInt(env, 'model_sync_evidence_min_attempts', DEFAULT_EVIDENCE_MIN_ATTEMPTS);
-    const windowStart = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000).toISOString();
-    const stats = await db.all<{ provider: string; model: string; attempts: number; successes: number }>(sql`
-        SELECT provider, model, COUNT(*) AS attempts, SUM(success) AS successes
-        FROM ai_call_log
-        WHERE created_at >= ${windowStart}
-          AND model IS NOT NULL
-        GROUP BY provider, model
-    `);
     for (const s of stats) {
         if (!s.model) continue;
         const attempts = Number(s.attempts) || 0;

@@ -82,4 +82,21 @@ describe('dedup service', () => {
     const different = await checkDuplicate(makeEnv({ VECTORIZE: undefined }), 'Something else', 'body');
     expect(different).toBe(false);
   });
+
+  // 必须放在最后：熔断冷却期是模块级状态，会延续到同文件后面的用例
+  it('stops calling embedding models after a quota error (circuit breaker)', async () => {
+    let calls = 0;
+    const env = makeEnv({
+      AI: {
+        run: async () => {
+          calls++;
+          throw new Error('4006: you have used up your daily free allocation of 10,000 neurons');
+        },
+      },
+    } as Partial<Bindings>);
+    expect(await checkDuplicate(env, 'Quota story', 'd')).toBe(false);
+    expect(await checkDuplicate(env, 'Another story', 'd')).toBe(false);
+    // 第二次落在 10 分钟冷却期内：不再试第二个模型，也不再发新的 AI 请求
+    expect(calls).toBe(1);
+  });
 });

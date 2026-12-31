@@ -190,7 +190,7 @@ export async function existsArchivedUrl(env: Bindings, url: string | undefined |
             .from(newsItems).where(eq(newsItems.url, url)).limit(1).get();
         return !!row;
     } catch (e) {
-        console.error('existsArchivedUrl: archive read skipped:', e);
+        console.error(`existsArchivedUrl: archive read skipped: ${describeError(e)}`);
         return false;
     }
 }
