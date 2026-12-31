@@ -31,7 +31,7 @@
 - **多源 Feed 聚合** — 30+ 内置 RSS/JSON Feed 源（IT之家、Hacker News、TechCrunch、BBC、Daring Fireball 等）
 - **分类筛选** — 科技、AI、新能源、新闻、财经、娱乐
 - **全文搜索** — D1 FTS5 驱动，KV 热缓存加速
-- **AI 摘要** — 智谱 GLM / Agnes / SenseNova / OpenRouter 多 provider 自动降级，Cloudflare Workers AI 兜底（免费 10k neurons/天 与去重 embedding 共享，只够 ~100 个批量摘要/天）
+- **AI 摘要** — 智谱 GLM / FreeModel / Agnes / SenseNova 多 provider 自动降级，Cloudflare Workers AI 兜底（免费 10k neurons/天 是账号级额度，与去重 embedding、分类共享，因此兜底每天最多成功调用 40 次 —— 计数器 `kv_cache['ai:cloudflare:<date>']`）
 - **AI 问答** — 自然语言提问，AI 基于当日新闻回答
 - **今日要闻** — AI 每日自动汇总，按时间排序，携带语言标记和发布时间，支持历史浏览
 - **相关推荐** — 标题关键词匹配，点击一键跳转
@@ -51,10 +51,9 @@
 - **D1 存储自愈** — 每日保留任务（随每日 08:00 UTC 摘要任务执行；Workers Free 每账号限 5 个 cron 触发器）删除 7 天前 AI 调用日志、清空 30 天前文章正文，确保 D1 不超出免费档 500MB 上限
 - **冷热归档分库** — 超过热窗口（`archive.hot_days`，默认 90 天）的文章由 `evictBatch` 每日迁入第二个 D1 库（`cf-news-archive`），每个 UTC 日上限 `archive.evict_max_rows` 行（默认 3000）。跨库读取在应用层扇出（D1 不支持 `ATTACH`）；驱逐采用"先归档后删除"且 `INSERT OR IGNORE` 幂等，中途崩溃可自愈。开关：`archive.enabled=0` 可关闭。每日维护（retention → 驱逐）触发有两处：UTC 08:00（与 digest 同一 invocation）+ **`*/5` cron 自愈重试**（仅 09:00 之后、每个 UTC 日一次，以 `maintenance:done:{day}` 标记）——08:00 那次可能被平台中途掐断，或子请求预算被 digest 链吃光（2026-11-04 实测：KV 心跳写入成功、同一次调用里所有 D1 写静默失败，`retention:last` 连续 3 天停更），没有重试就会整天不清理。`POST /api/admin/maintenance/run` 可手动补跑整条链。自愈链同时**滚动归档窗口**：驱逐迁入 N 行后，顺路删掉归档里超过 `archive.retention_days`（默认 120 天，含子表与 FTS）的等量最老文章，归档库因此有界、不再无限增长。每次真实运行都把快照写入 `kv_cache['archive:evict:last']`（`at`/`moved`/`batches`/`error`），`POST /api/admin/archive/evict` 实时返回同样结果：`at` 停更即说明驱逐压根没跑，否则它与"没有候选"无法区分
 - **容量上限自救** — D1 超过免费档 500MB 后会拒绝 Worker 的所有写入（`D1_ERROR: Exceeded maximum DB size`），而驱逐恰恰依赖主库 DELETE，因此**驱逐无法自救超限的库**：必须先用管理 API（`wrangler d1 execute`，不受该限制）腾出空间，再执行 `POST /api/admin/archive/evict`。另注意 Workers 运行时读不到自身库体积（`PRAGMA page_count` 被 `SQLITE_AUTH` 拦截），容量监控只能在 Worker 之外做
-- **冷热归档分库** — 超过热窗口（默认 90 天）的新闻内容域每日驱逐进第二个 D1 数据库（`cf-news-archive`）；列表、搜索、详情、收藏、相关阅读等视图跨两库透明扇出，主库体积在免费档内保持有界
 - **语音播报** — 浏览器原生 SpeechSynthesis，免费离线
 - **AI 分类** — LLaMA 按内容准确分类，不依赖 RSS 源
-- **机器人防护** — Turnstile 验证码保护注册/登录
+- **机器人防护（可选）** — 客户端带 Turnstile token 时才在注册/登录校验（best-effort，前端已不再强制）
 - **边缘缓存** — 新闻列表/搜索（60s）、最新视图（120s）、时间线/地图（180s）、趋势（180–300s）、可信度（600s）CF 边缘缓存 + Cache Rules（哈希资源 1 年、图片代理 7 天）
 - **图片代理 R2 缓存** — 外部图片经 CF 边缘代理并缓存到 R2（10GB 免费、0 出网费）
 - **AI 插画持久化** — AI 生成插画存入 R2，不受临时 URL 失效影响
@@ -81,9 +80,9 @@
 | AI 聊天 | Workers AI (LLaMA 3.3 70B) |
 | AI 搜索 | Cloudflare AI Search（语义+关键词） |
 | AI 缓存 | AI Gateway（分类和问答结果缓存） |
-| 机器人防护 | Turnstile（免费无感验证码） |
+| 机器人防护 | Turnstile（可选，免费无感验证码） |
 | 边缘缓存 | Cache API（列表/搜索 60s、趋势 180–300s、可信度 600s） |
-| AI 摘要 | 智谱 GLM（免费）, Agnes, SenseNova（商汤）, OpenRouter, NVIDIA, FreeModel, Zen（1M 上下文大批量）, OrcaRouter；Cloudflare Workers AI 兜底 |
+| AI 摘要 | 智谱 GLM（免费）, FreeModel, Agnes, SenseNova（商汤）, OpenRouter, NVIDIA；Cloudflare Workers AI 兜底 |
 | 向量 | Vectorize 语义去重 |
 | 对象存储 | R2（图片代理缓存 + AI 插画） |
 | 持久任务 | Workflows（回填任务） |
@@ -444,7 +443,7 @@ cf-news/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/admin/sources` | 获取所有 RSS 源（含统计与 `last_fetch` 入库拆解） |
+| GET | `/api/admin/sources` | 获取所有 RSS 源（含统计与 `last_fetch` 入库拆解；单轮每源只看最新 `fetch.max_items_per_run` 条（默认 100）、最多入库 `fetch.max_new_per_run` 条新文章，默认 6 —— 免费档单个 invocation 仅 50 个子请求；AI 分类只对本轮要入库的新条目做，模型 `@cf/zai-org/glm-4.7-flash`） |
 | POST | `/api/admin/sources` | 添加 RSS 源 |
 | PUT | `/api/admin/sources/:id` | 更新 RSS 源 |
 | DELETE | `/api/admin/sources/:id` | 删除 RSS 源 |

@@ -39,7 +39,7 @@ AI-generated summary of today's top news, sorted by time with language markers (
 - **Multi-source feed aggregation** — 30+ built-in RSS/JSON Feed sources (IT之家, Hacker News, TechCrunch, The Verge, BBC, Daring Fireball, CNBC, etc.)
 - **Category filtering** — Tech, AI, New Energy, News, Finance, Entertainment
 - **Full-text search** — D1 FTS5 powered search with KV hot cache
-- **AI summaries** — Zhipu GLM / Agnes / SenseNova / OpenRouter chain with automatic fallback, Cloudflare Workers AI as the last resort (its free 10k-neuron/day quota is shared with dedup embeddings, so it can only absorb ~100 batches/day)
+- **AI summaries** — Zhipu GLM / FreeModel / Agnes / SenseNova chain with automatic fallback, Cloudflare Workers AI as the last resort (its free 10k-neuron/day quota is account-wide and shared with dedup embeddings and category classification, so the fallback is capped at 40 successful calls/day — counter `ai:cloudflare:<date>` in `kv_cache`)
 - **AI Q&A** — Ask natural language questions about news
 - **Daily digest** — Auto-generated daily news summary with history browser
 - **Related articles** — Keyword-matched related articles with one-click navigation
@@ -59,10 +59,9 @@ AI-generated summary of today's top news, sorted by time with language markers (
 - **D1 storage hygiene** — Daily retention job (runs with the 08:00 UTC digest cron; Workers Free caps each account at 5 cron triggers) deletes AI call logs older than 7 days and clears article content older than 30 days, keeping D1 under the free-tier 500MB limit
 - **Hot/cold archive sharding** — Articles older than the hot window (`archive.hot_days`, default 90d) are migrated daily into a second D1 database (`cf-news-archive`) by `evictBatch`, capped at `archive.evict_max_rows` per UTC day (default 3000). Cross-database reads fan out at the app layer (D1 `ATTACH` is unavailable); eviction is copy-then-delete with idempotent `INSERT OR IGNORE`, so a mid-run crash self-heals. Kill switch: `archive.enabled=0`. Daily maintenance (retention → eviction) runs at 08:00 UTC (same invocation as the digest) **and as a self-healing retry from the `*/5` cron** (only after 09:00 UTC, once per UTC day, verified via `maintenance:done:{day}`) — the 08:00 invocation can be killed mid-flight or lose its subrequest budget to the digest chain (observed 2026-11-04: KV heartbeat written, every D1 write in that same invocation silently failed, `retention:last` stale for 3 days), and that is invisible without a retry. `POST /api/admin/maintenance/run` reruns the whole chain on demand. The `*/5` self-heal also **rolls the archive window**: after evicting N rows it prunes the same number of oldest archived articles past `archive.retention_days` (default 120d, incl. child tables + FTS), so the archive database stays bounded instead of growing forever. Every real attempt writes a snapshot to `kv_cache['archive:evict:last']` (`at`/`moved`/`batches`/`error`) and `POST /api/admin/archive/evict` returns the same result live: a stale `at` means eviction never ran, which is otherwise indistinguishable from "no candidates"
 - **Storage-limit recovery** — A D1 database over the free-tier 500MB limit rejects every Worker write (`D1_ERROR: Exceeded maximum DB size`), which also blocks eviction itself: the deletes it needs are rejected too. Eviction therefore **cannot** rescue an over-limit database; free space first through the admin API (`wrangler d1 execute`, which bypasses the limit), then re-run `POST /api/admin/archive/evict`. Note the Workers runtime cannot read its own database size (`PRAGMA page_count` is blocked by `SQLITE_AUTH`), so capacity monitoring must run outside the Worker
-- **Hot/cold archive sharding** — News content older than the hot window (default 90 days) is evicted daily into a second D1 database (`cf-news-archive`); feeds, search, detail, favorites and related views fan out across both databases transparently, so the main DB stays bounded on the free tier
 - **News voice playback** — Browser-native SpeechSynthesis, free, no API calls
 - **AI classification** — LLaMA 3.1 8B classifies news by content, not source defaults
-- **Bot protection** — Turnstile verification on login/register
+- **Bot protection (optional)** — Turnstile verification on login/register when the client sends a token (best-effort; the frontend no longer requires it)
 - **Edge caching** — News list/search (60s), fresh-view (120s), timeline/map (180s), trending (180–300s), credibility (600s) cached on CF edge + Cache Rules (hashed assets 1y, image proxy 7d)
 - **Image proxy with R2 cache** — External images proxied through CF edge and cached in R2 (10GB free, 0 egress)
 - **AI illustration persistence** — AI-generated illustrations stored in R2, never broken by expiring temp URLs
@@ -89,9 +88,9 @@ AI-generated summary of today's top news, sorted by time with language markers (
 | AI Chat | Workers AI (LLaMA 3.3 70B) |
 | AI Search | Cloudflare AI Search (semantic + keyword) |
 | AI Cache | AI Gateway (caches classification, Q&A) |
-| Bot Protection | Turnstile (free, no CAPTCHA) |
+| Bot Protection | Turnstile (optional, free, no CAPTCHA) |
 | Edge Cache | Cache API (list/search 60s, trending 180–300s, credibility 600s) |
-| Summaries | Zhipu GLM (free), Agnes, SenseNova, OpenRouter, NVIDIA, FreeModel, Zen (1M-context large-batch), OrcaRouter APIs; Cloudflare Workers AI as fallback |
+| Summaries | Zhipu GLM (free), FreeModel, Agnes, SenseNova, OpenRouter, NVIDIA APIs; Cloudflare Workers AI as fallback |
 | Vector | Vectorize for semantic dedup |
 | Object Storage | R2 (image proxy cache + AI illustrations) |
 | Durable Tasks | Workflows (backfill jobs) |
@@ -453,7 +452,7 @@ cf-news/
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/admin/sources` | List all RSS sources (with stats + `last_fetch` ingestion breakdown) |
+| GET | `/api/admin/sources` | List all RSS sources (with stats + `last_fetch` ingestion breakdown; each fetch looks at the newest `fetch.max_items_per_run` entries (default 100) and saves at most `fetch.max_new_per_run` new items, default 6 — the Free plan allows 50 subrequests per invocation; AI category classification runs only on the items about to be saved, via `@cf/zai-org/glm-4.7-flash`) |
 | POST | `/api/admin/sources` | Add a new RSS source |
 | PUT | `/api/admin/sources/:id` | Update an RSS source |
 | DELETE | `/api/admin/sources/:id` | Delete an RSS source |
